@@ -1,0 +1,165 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from memcore.gate import AdmissionError
+from memcore.mcp_server import handle_request
+from memcore.store import BrainStore
+
+
+class TestMemCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "brain"
+        self.store = BrainStore(self.root)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_admission_rejects_worklog_and_missing_when(self) -> None:
+        with self.assertRaises(AdmissionError):
+            self.store.save(
+                project="demo-app",
+                slug="round-23-log",
+                card_type="fact",
+                content="Demo Round 23: handler now has validators (commit 8b65da7 pushed).",
+                when_to_use="When editing demo-app",
+            )
+        with self.assertRaises(AdmissionError):
+            self.store.save(
+                project="demo-app",
+                slug="no-trigger",
+                card_type="lesson",
+                content="Always close SQLite connections before cleanup on Windows.",
+                when_to_use="",
+            )
+
+    def test_upsert_by_slug_and_thai_trigram_search(self) -> None:
+        res1 = self.store.save(
+            project="demo-docs",
+            slug="heading-style",
+            card_type="preference",
+            content="มาตรฐานการเขียนหัวข้อเอกสารต้องสั้นกระชับและตรงประเด็น",
+            when_to_use="เมื่อเขียนหัวข้อเอกสารในโปรเจกต์ demo-docs",
+        )
+        self.assertEqual(res1["action"], "created")
+
+        # Upsert same slug overwrites rather than stacking duplicates
+        res2 = self.store.save(
+            project="demo-docs",
+            slug="heading-style",
+            card_type="preference",
+            content="มาตรฐานการเขียนหัวข้อเอกสารต้องสั้นกระชับและหลีกเลี่ยงศัพท์ฟุ่มเฟือย",
+            when_to_use="เมื่อเขียนหัวข้อเอกสารในโปรเจกต์ demo-docs",
+        )
+        self.assertEqual(res2["action"], "updated")
+        self.assertEqual(len(self.store.iter_cards()), 1)
+
+        # Thai substring inside unspaced Thai phrase (where unicode61 fails, trigram succeeds)
+        hits = self.store.read(query="หัวข้อ", project="demo-docs")
+        self.assertEqual(hits["count"], 1)
+        self.assertEqual(hits["results"][0]["slug"], "heading-style")
+
+    def test_forget_archives_and_tombstone_vetoes_relearn(self) -> None:
+        body = "Never hardcode delegation model in runner config; inherit active session model."
+        self.store.save(
+            project="core",
+            slug="delegate-rule",
+            card_type="rule",
+            content=body,
+            when_to_use="When configuring task delegation",
+        )
+        out = self.store.forget(project="core", slug="delegate-rule", reason="obsolete test")
+        self.assertEqual(out["action"], "forgotten")
+        self.assertTrue((self.root / out["archived_to"]).is_file())
+        self.assertEqual(len(self.store.iter_cards()), 0)
+
+        with self.assertRaises(AdmissionError):
+            self.store.save(
+                project="core",
+                slug="delegate-rule-again",
+                card_type="rule",
+                content=body,
+                when_to_use="When configuring task delegation",
+            )
+
+    def test_source_file_sha256_staleness_and_rebuild_idempotency(self) -> None:
+        src = Path(self._tmp.name) / "sample.py"
+        src.write_text("VALUE = 1\n", encoding="utf-8")
+
+        self.store.save(
+            project="memcore",
+            slug="sample-fact",
+            card_type="fact",
+            content="sample.py defines VALUE = 1 as the baseline constant.",
+            when_to_use="When reading sample.py constants",
+            source_file=str(src),
+        )
+        card_before = self.store.read(project="memcore", slug="sample-fact")
+        self.assertFalse(card_before["stale"])
+
+        # Mutate source file -> card must immediately flag stale
+        src.write_text("VALUE = 2\n", encoding="utf-8")
+        card_after = self.store.read(project="memcore", slug="sample-fact")
+        self.assertTrue(card_after["stale"])
+
+        # Delete ephemeral index.db completely and rebuild from Markdown SoT
+        (self.root / ".memcore" / "index.db").unlink()
+        rebuilt = self.store.rebuild()
+        self.assertEqual(rebuilt["cards_indexed"], 1)
+        idx = self.store.read(project="memcore")
+        self.assertIn("sample-fact", idx["index"])
+
+    def test_mcp_exposes_exactly_three_tools(self) -> None:
+        resp = handle_request(self.store, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        names = [t["name"] for t in resp["result"]["tools"]]
+        self.assertEqual(names, ["brain_read", "brain_save", "brain_forget"])
+
+        save_resp = handle_request(
+            self.store,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "brain_save",
+                    "arguments": {
+                        "project": "core",
+                        "slug": "machine-spec",
+                        "type": "fact",
+                        "content": "Workstation with 4-core CPU and 8GB RAM.",
+                        "when_to_use": "When sizing local models or memory-heavy tools",
+                    },
+                },
+            },
+        )
+        payload = json.loads(save_resp["result"]["content"][0]["text"])
+        self.assertEqual(payload["action"], "created")
+
+    def test_auto_rebuild_on_external_obsidian_edit(self) -> None:
+        self.store.save(
+            project="core",
+            slug="obsidian-note",
+            card_type="fact",
+            content="Initial note content before manual Obsidian edit.",
+            when_to_use="When testing external edits",
+        )
+        # Simulate user editing the Markdown file directly in Obsidian
+        md_path = self.root / "core" / "obsidian-note.md"
+        text = md_path.read_text(encoding="utf-8").replace("Initial note", "Edited in Obsidian")
+        md_path.write_text(text, encoding="utf-8")
+
+        # Next read must detect signature drift and auto-rebuild transparently
+        hits = self.store.read(query="Obsidian")
+        self.assertEqual(hits["count"], 1)
+        self.assertIn("Edited in Obsidian", hits["results"][0]["content"])
+
+        # Simulate user deleting the file directly in Obsidian
+        md_path.unlink()
+        hits_after = self.store.read(query="Obsidian")
+        self.assertEqual(hits_after["count"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

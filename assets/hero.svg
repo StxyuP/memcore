@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-label="MemCore — A Personal Brain in plain Markdown">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A0C10"/>
+      <stop offset="55%" stop-color="#0E121A"/>
+      <stop offset="100%" stop-color="#0B0F17"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="18%" cy="22%" r="45%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="85%" cy="78%" r="42%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#94A3B8" fill-opacity="0.14"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="380" rx="20" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1200" height="380" rx="20" fill="url(#dotGrid)"/>
+  <rect x="0" y="0" width="1200" height="380" rx="20" fill="url(#glowLeft)"/>
+  <rect x="0" y="0" width="1200" height="380" rx="20" fill="url(#glowRight)"/>
+  <rect x="1" y="1" width="1198" height="378" rx="19" fill="none" stroke="#1F2937" stroke-width="1.5"/>
+
+  <!-- Subtle Top Accent Hairline -->
+  <rect x="64" y="0" width="240" height="2" fill="url(#accentLine)" opacity="0.9"/>
+
+  <!-- Left Column: Identity -->
+  <g transform="translate(64, 68)">
+    <!-- Emblem: 3 layered Markdown planes -->
+    <g transform="translate(0, 0)">
+      <rect x="0" y="0" width="44" height="44" rx="11" fill="#131926" stroke="#2D3748" stroke-width="1.2"/>
+      <path d="M12 18 L22 12 L32 18 L22 24 Z" fill="none" stroke="#818CF8" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M12 24 L22 30 L32 24" fill="none" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M12 29 L22 35 L32 29" fill="none" stroke="#34D399" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
+    </g>
+
+    <text x="60" y="31" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="30" font-weight="700" letter-spacing="6">MEMCORE</text>
+
+    <text x="0" y="96" fill="#E2E8F0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="23" font-weight="500">A Personal Brain in plain Markdown.</text>
+    <text x="0" y="128" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="15.5">Owned by you in Obsidian &amp; Git. Navigable by every AI agent.</text>
+
+    <!-- Minimalist Spec Pills -->
+    <g transform="translate(0, 168)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+      <rect x="0" y="0" width="136" height="28" rx="6" fill="#111827" stroke="#263244" stroke-width="1"/>
+      <text x="68" y="18" text-anchor="middle" fill="#A5B4FC">zero-dependency</text>
+
+      <rect x="148" y="0" width="118" height="28" rx="6" fill="#111827" stroke="#263244" stroke-width="1"/>
+      <text x="207" y="18" text-anchor="middle" fill="#7DD3FC">fts5 trigram</text>
+
+      <rect x="278" y="0" width="102" height="28" rx="6" fill="#111827" stroke="#263244" stroke-width="1"/>
+      <text x="329" y="18" text-anchor="middle" fill="#6EE7B7">3-tool mcp</text>
+    </g>
+
+    <text x="0" y="236" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-style="italic">Keep the knowledge. Discard the machinery.</text>
+  </g>
+
+  <!-- Vertical Divider -->
+  <line x1="600" y1="54" x2="600" y2="326" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 6"/>
+
+  <!-- Right Column: Architectural Flow -->
+  <g transform="translate(646, 56)">
+    <!-- Node 1: Canonical -->
+    <rect x="0" y="0" width="490" height="72" rx="12" fill="#111622" stroke="#2B3548" stroke-width="1.2"/>
+    <rect x="0" y="14" width="3" height="44" rx="1.5" fill="#818CF8"/>
+    <text x="22" y="25" fill="#818CF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.5">01 · CANONICAL SOURCE OF TRUTH</text>
+    <text x="22" y="51" fill="#F1F5F9" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Plain Markdown + YAML + Git</text>
+    <text x="468" y="48" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">~/.memcore/brain</text>
+
+    <!-- Connector 1 -> 2 -->
+    <line x1="245" y1="72" x2="245" y2="98" stroke="#38BDF8" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="240,94 250,94 245,101" fill="#38BDF8"/>
+
+    <!-- Node 2: Ephemeral -->
+    <rect x="0" y="102" width="490" height="72" rx="12" fill="#111622" stroke="#2B3548" stroke-width="1.2"/>
+    <rect x="0" y="116" width="3" height="44" rx="1.5" fill="#38BDF8"/>
+    <text x="22" y="127" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.5">02 · EPHEMERAL DISPOSABLE CACHE</text>
+    <text x="22" y="153" fill="#F1F5F9" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">SQLite FTS5 Trigram + Hidden TOC</text>
+    <text x="468" y="150" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">auto-sync &lt;1s</text>
+
+    <!-- Connector 2 -> 3 -->
+    <line x1="245" y1="174" x2="245" y2="200" stroke="#34D399" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="240,196 250,196 245,203" fill="#34D399"/>
+
+    <!-- Node 3: Runtime -->
+    <rect x="0" y="204" width="490" height="72" rx="12" fill="#111622" stroke="#2B3548" stroke-width="1.2"/>
+    <rect x="0" y="218" width="3" height="44" rx="1.5" fill="#34D399"/>
+    <text x="22" y="229" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.5">03 · MINIMAL AGENT SURFACE</text>
+    <text x="22" y="255" fill="#F1F5F9" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">brain_read · brain_save · brain_forget</text>
+    <text x="468" y="252" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">stdio MCP</text>
+  </g>
+</svg>
