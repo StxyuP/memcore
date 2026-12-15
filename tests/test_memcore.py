@@ -160,6 +160,38 @@ class TestMemCore(unittest.TestCase):
         hits_after = self.store.read(query="Obsidian")
         self.assertEqual(hits_after["count"], 0)
 
+    def test_decay_archives_old_zero_recall_and_protects_core(self) -> None:
+        self.store.save(
+            project="demo-app",
+            slug="old-unused",
+            card_type="fact",
+            content="Old project note that was never recalled once.",
+            when_to_use="When checking legacy notes",
+        )
+        self.store.save(
+            project="core",
+            slug="standing-core-rule",
+            card_type="rule",
+            content="Standing core rule must never be archived by decay.",
+            when_to_use="Always active",
+        )
+        # Backdate both cards to 2020-01-01
+        for rel in ("projects/demo-app/old-unused.md", "core/standing-core-rule.md"):
+            p = self.root / rel
+            p.write_text(
+                p.read_text(encoding="utf-8").replace('updated_at: "2026-', 'updated_at: "2020-'),
+                encoding="utf-8",
+            )
+
+        dry = self.store.decay(days=60, dry_run=True)
+        self.assertEqual(dry["count"], 1)
+        self.assertEqual(dry["cards"][0]["slug"], "old-unused")
+
+        real = self.store.decay(days=60, dry_run=False)
+        self.assertEqual(real["count"], 1)
+        self.assertTrue((self.root / "archive" / "decayed" / "demo-app__old-unused.md").is_file())
+        self.assertTrue((self.root / "core" / "standing-core-rule.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

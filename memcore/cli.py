@@ -28,6 +28,10 @@ def main(argv: list[str] | None = None) -> None:
     p_grad = sub.add_parser("graduate", help="List high-recall project cards ready to graduate to core/skills")
     p_grad.add_argument("--min-recalls", type=int, default=20)
 
+    p_decay = sub.add_parser("decay", help="Archive cold zero-recall cards older than N days (never touches core/)")
+    p_decay.add_argument("--days", type=int, default=60)
+    p_decay.add_argument("--dry-run", action="store_true")
+
     p_read = sub.add_parser("read", help="Read index, search cards, or open a card by slug")
     p_read.add_argument("--project", default=None)
     p_read.add_argument("--query", default=None)
@@ -59,6 +63,8 @@ def main(argv: list[str] | None = None) -> None:
             _print(store.doctor())
         elif args.cmd == "graduate":
             _print(store.graduate(min_recalls=args.min_recalls))
+        elif args.cmd == "decay":
+            _print(store.decay(days=args.days, dry_run=args.dry_run))
         elif args.cmd == "read":
             _print(store.read(project=args.project, query=args.query, slug=args.slug, limit=args.limit))
         elif args.cmd == "save":

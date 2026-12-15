@@ -109,6 +109,7 @@ pip install -e .
 memcore read --project acme-docs         # Load compact index for core + project
 memcore read --query "ภาษาไทย"           # Thai/English trigram search
 memcore doctor                           # Audit stale files, missing triggers, cold cards
+memcore decay --days 60 --dry-run        # Preview cold zero-recall cards ready to archive
 memcore graduate --min-recalls 20        # Find high-recall cards ready for core/skills
 memcore rebuild                          # Force-rebuild ephemeral cache (<1s)
 ```

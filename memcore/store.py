@@ -340,3 +340,48 @@ class BrainStore:
             for r in get_stats(self.root)
             if (r["recall_count"] or 0) >= min_recalls and r["scope"] != "core"
         ]
+
+    def decay(self, *, days: int = 60, dry_run: bool = False) -> dict:
+        self._ensure_index()
+        if days < 0:
+            raise ValueError("days must be >= 0")
+        cutoff = time.time() - (days * 86400)
+        candidates: list[dict] = []
+
+        for r in get_stats(self.root):
+            if r["scope"] == "core" or (r["recall_count"] or 0) > 0:
+                continue
+            card_path = self.root / r["rel_path"]
+            if not card_path.is_file():
+                continue
+            updated = (r["updated_at"] or "").strip()
+            ts = card_path.stat().st_mtime
+            if updated:
+                with contextlib.suppress(ValueError):
+                    ts = datetime.strptime(updated[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+            if ts <= cutoff:
+                candidates.append(
+                    {
+                        "rel_path": r["rel_path"],
+                        "project": r["project"],
+                        "slug": r["slug"],
+                        "updated_at": updated,
+                    }
+                )
+
+        if dry_run or not candidates:
+            return {"dry_run": dry_run, "days": days, "count": len(candidates), "cards": candidates}
+
+        moved: list[dict] = []
+        with brain_lock(self.root):
+            for item in candidates:
+                src = self.root / item["rel_path"]
+                if not src.is_file():
+                    continue
+                dest = self.root / "archive" / "decayed" / f"{item['project']}__{item['slug']}.md"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dest))
+                moved.append({**item, "archived_to": dest.relative_to(self.root).as_posix()})
+            self.rebuild()
+
+        return {"dry_run": False, "days": days, "count": len(moved), "cards": moved}
