@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,6 +93,27 @@ class BrainStore:
         gi = self.root / ".gitignore"
         if not gi.exists():
             gi.write_text(".memcore/\n", encoding="utf-8")
+
+    def _git_snapshot(self, message: str) -> None:
+        if not (self.root / ".git").exists():
+            return
+        try:
+            subprocess.run(
+                ["git", "-C", str(self.root), "add", "-A"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            subprocess.run(
+                ["git", "-C", str(self.root), "commit", "-m", message],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def _scope_for(self, project: str, card_type: str = "") -> str:
         if project == "core":
@@ -270,6 +292,7 @@ class BrainStore:
             tmp.write_text(rendered, encoding="utf-8")
             os.replace(tmp, target)
             self.rebuild()
+            self._git_snapshot(f"brain({action}): {target.relative_to(self.root).as_posix()}")
 
         return {
             "action": action,
@@ -298,6 +321,7 @@ class BrainStore:
             shutil.move(str(target), str(archive_dest))
             h = append_tombstone(self.tombstone_path, card.content, norm_slug, reason, now)
             self.rebuild()
+            self._git_snapshot(f"brain(forget): {scope}/{norm_slug}.md")
 
         return {
             "action": "forgotten",
@@ -383,5 +407,7 @@ class BrainStore:
                 shutil.move(str(src), str(dest))
                 moved.append({**item, "archived_to": dest.relative_to(self.root).as_posix()})
             self.rebuild()
+            if moved:
+                self._git_snapshot(f"brain(decay): archived {len(moved)} cold card(s)")
 
         return {"dry_run": False, "days": days, "count": len(moved), "cards": moved}

@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -191,6 +192,33 @@ class TestMemCore(unittest.TestCase):
         self.assertEqual(real["count"], 1)
         self.assertTrue((self.root / "archive" / "decayed" / "demo-app__old-unused.md").is_file())
         self.assertTrue((self.root / "core" / "standing-core-rule.md").is_file())
+
+    def test_auto_git_snapshot_preserves_version_history(self) -> None:
+        self.store.ensure_layout()
+        subprocess.run(["git", "-C", str(self.root), "init", "-b", "main"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.email", "test@example.com"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.name", "Test"], check=True)
+
+        self.store.save(
+            project="demo-app",
+            slug="api-rule",
+            card_type="decision",
+            content="Version 1: use REST JSON endpoints for all client calls.",
+            when_to_use="When designing demo-app APIs",
+        )
+        self.store.save(
+            project="demo-app",
+            slug="api-rule",
+            card_type="decision",
+            content="Version 2: use stdio JSON-RPC for local agent calls.",
+            when_to_use="When designing demo-app APIs",
+        )
+        log = subprocess.check_output(
+            ["git", "-C", str(self.root), "log", "--oneline"], text=True
+        ).strip().splitlines()
+        self.assertEqual(len(log), 2)
+        self.assertIn("brain(updated): projects/demo-app/api-rule.md", log[0])
+        self.assertIn("brain(created): projects/demo-app/api-rule.md", log[1])
 
 
 if __name__ == "__main__":
