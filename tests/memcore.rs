@@ -158,6 +158,39 @@ fn source_file_sha256_staleness_and_rebuild_idempotency() {
 }
 
 #[test]
+fn source_sha_cache_reuses_hash_until_stat_changes() {
+    let root = tmp_root("shacache");
+    let st = BrainStore::new(Some(root.clone()));
+    let src = root.parent().unwrap().join("cached_source.py");
+    fs::write(&src, "VALUE = 1\n").unwrap();
+
+    st.save(
+        "memcore",
+        "cached-sha",
+        "fact",
+        "cached_source.py holds VALUE = 1 for the cache test.",
+        "When checking the source sha cache",
+        src.to_str().unwrap(),
+    )
+    .unwrap();
+    let before = st.read(Some("memcore"), None, Some("cached-sha"), 8).unwrap();
+    assert!(!jbool(&before, "stale"));
+
+    let key = src.to_string_lossy().to_string();
+    let meta = fs::metadata(&src).unwrap();
+    let first = memcore::index::get_source_sha(&root, &key, meta.len() as i64, memcore::index::mtime_ns(&meta))
+        .expect("read populates the source_hashes cache");
+
+    fs::write(&src, "VALUE = 2\n").unwrap();
+    let after = st.read(Some("memcore"), None, Some("cached-sha"), 8).unwrap();
+    assert!(jbool(&after, "stale"));
+    let meta2 = fs::metadata(&src).unwrap();
+    let second = memcore::index::get_source_sha(&root, &key, meta2.len() as i64, memcore::index::mtime_ns(&meta2))
+        .expect("changed stat refreshes the cache row");
+    assert_ne!(first, second);
+}
+
+#[test]
 fn mcp_exposes_exactly_three_tools() {
     let st = BrainStore::new(Some(tmp_root("mcp")));
     let msg: serde_json::Value =

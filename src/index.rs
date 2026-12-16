@@ -55,6 +55,13 @@ CREATE TABLE IF NOT EXISTS files (
     mtime_ns INTEGER NOT NULL,
     size INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS source_hashes (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    sha TEXT NOT NULL
+);
 "#;
 
 #[derive(Clone, Debug)]
@@ -98,12 +105,12 @@ pub fn connect(db_path: &Path) -> Result<Connection, String> {
             .map_err(|e| format!("pragmas {}: {}", db_path.display(), e))?;
         let n: i64 = con
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type IN ('table','view') AND name IN ('meta','cards','card_stats','cards_fts','files')",
+                "SELECT count(*) FROM sqlite_master WHERE type IN ('table','view') AND name IN ('meta','cards','card_stats','cards_fts','files','source_hashes')",
                 [],
                 |r| r.get(0),
             )
             .map_err(|e| format!("schema check {}: {}", db_path.display(), e))?;
-        if n < 5 {
+        if n < 6 {
             con.execute_batch("PRAGMA journal_mode=WAL;")
                 .map_err(|e| format!("wal {}: {}", db_path.display(), e))?;
             con.execute_batch(SCHEMA_SQL)
@@ -435,6 +442,40 @@ pub fn get_meta(root: &Path, key: &str) -> String {
         |r| r.get::<_, String>(0),
     )
     .unwrap_or_default()
+}
+
+/// Cached SHA-256 of a card's `source_file`, keyed by (path, size, mtime_ns).
+/// A stat hit skips re-hashing a large source file on every read.
+pub fn get_source_sha(root: &Path, path_key: &str, size: i64, mtime: i64) -> Option<String> {
+    let db_path = root.join(".memcore").join("index.db");
+    if !db_path.exists() {
+        return None;
+    }
+    let con = connect(&db_path).ok()?;
+    con.query_row(
+        "SELECT sha FROM source_hashes WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
+        params![path_key, size, mtime],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn put_source_sha(root: &Path, path_key: &str, size: i64, mtime: i64, sha: &str) {
+    let db_path = root.join(".memcore").join("index.db");
+    if !db_path.exists() {
+        return;
+    }
+    let Ok(con) = connect(&db_path) else {
+        return;
+    };
+    let _ = con.execute(
+        "INSERT INTO source_hashes (path, size, mtime_ns, sha) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(path) DO UPDATE SET
+             size = excluded.size,
+             mtime_ns = excluded.mtime_ns,
+             sha = excluded.sha",
+        params![path_key, size, mtime, sha],
+    );
 }
 
 pub fn get_stats(root: &Path) -> Result<Vec<StatsRow>, String> {

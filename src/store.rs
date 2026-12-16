@@ -140,11 +140,37 @@ pub fn file_sha256(path_str: &str) -> String {
     format!("{:x}", hasher.finalize())[..16].to_string()
 }
 
-pub fn is_stale(source_file: &str, recorded_sha: &str) -> bool {
+/// `file_sha256` with an index-backed cache keyed by (path, size, mtime_ns): a
+/// stat hit skips re-hashing a large source file on every read.
+pub fn file_sha256_cached(root: &Path, path_str: &str) -> String {
+    if path_str.is_empty() {
+        return String::new();
+    }
+    let p = expanduser(path_str);
+    let Ok(meta) = fs::metadata(&p) else {
+        return "MISSING".to_string();
+    };
+    if !meta.is_file() {
+        return "MISSING".to_string();
+    }
+    let key = p.to_string_lossy().to_string();
+    let size = meta.len() as i64;
+    let mtime = mtime_ns(&meta);
+    if let Some(sha) = crate::index::get_source_sha(root, &key, size, mtime) {
+        return sha;
+    }
+    let sha = file_sha256(path_str);
+    if sha != "MISSING" {
+        crate::index::put_source_sha(root, &key, size, mtime, &sha);
+    }
+    sha
+}
+
+pub fn is_stale(root: &Path, source_file: &str, recorded_sha: &str) -> bool {
     if source_file.is_empty() {
         return false;
     }
-    let current = file_sha256(source_file);
+    let current = file_sha256_cached(root, source_file);
     if current == "MISSING" {
         return true;
     }
@@ -611,7 +637,7 @@ impl BrainStore {
                     ("source_file", J::s(card.source_file.clone())),
                     (
                         "stale",
-                        J::Bool(is_stale(&card.source_file, &card.source_sha256)),
+                        J::Bool(is_stale(&self.root, &card.source_file, &card.source_sha256)),
                     ),
                     ("content", J::s(card.content.clone())),
                 ]));
@@ -642,7 +668,7 @@ impl BrainStore {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let stale = is_stale(&source_file, &source_sha);
+                    let stale = is_stale(&self.root, &source_file, &source_sha);
                     h.push("stale", J::Bool(stale));
                 }
                 let count = hits.len() as i64;
@@ -714,7 +740,7 @@ impl BrainStore {
         let scope = self.scope_for(&proj);
         let target = self.card_path(&scope, &norm_slug);
         let mut sha = if !source_file.is_empty() {
-            file_sha256(source_file)
+            file_sha256_cached(&self.root, source_file)
         } else {
             String::new()
         };
@@ -805,7 +831,7 @@ impl BrainStore {
         let mut missing_wtu: i64 = 0;
         let mut zero_recall: i64 = 0;
         for r in &rows {
-            if is_stale(&r.source_file, &r.source_sha256) {
+            if is_stale(&self.root, &r.source_file, &r.source_sha256) {
                 stale_count += 1;
                 if stale_list.len() < 20 {
                     stale_list.push(J::obj(vec![
