@@ -1,0 +1,433 @@
+//! Port of the v4 Python test suite + incremental-index, lock and MCP parity tests.
+
+use memcore::frontmatter::{parse_card, render_card, Card};
+use memcore::gate::{claim_hash, normalize_project, normalize_slug, validate_admission};
+use memcore::json::J;
+use memcore::mcp;
+use memcore::store::{find_git, with_brain_lock, BrainStore};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Instant;
+
+fn tmp_root(name: &str) -> PathBuf {
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("memcore-tests")
+        .join(name);
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    base.join("brain")
+}
+
+fn jget<'a>(j: &'a J, key: &str) -> &'a J {
+    j.get(key).unwrap_or_else(|| panic!("missing key {}", key))
+}
+
+fn jstr(j: &J, key: &str) -> String {
+    jget(j, key).as_str().unwrap().to_string()
+}
+
+fn jint(j: &J, key: &str) -> i64 {
+    match jget(j, key) {
+        J::Int(i) => *i,
+        other => panic!("expected int, got {:?}", other),
+    }
+}
+
+fn jbool(j: &J, key: &str) -> bool {
+    match jget(j, key) {
+        J::Bool(b) => *b,
+        other => panic!("expected bool, got {:?}", other),
+    }
+}
+
+fn jarr<'a>(j: &'a J, key: &str) -> &'a Vec<J> {
+    match jget(j, key) {
+        J::Arr(v) => v,
+        other => panic!("expected array, got {:?}", other),
+    }
+}
+
+#[test]
+fn admission_rejects_worklog_and_missing_when() {
+    let st = BrainStore::new(Some(tmp_root("admission")));
+    let e = st
+        .save(
+            "demo-app",
+            "round-23-log",
+            "fact",
+            "Demo Round 23: handler now has validators (commit 8b65da7 pushed).",
+            "When editing demo-app",
+            "",
+        )
+        .unwrap_err();
+    assert!(e.contains("rejected worklog/commit summary"), "got: {e}");
+    let e = st
+        .save(
+            "demo-app",
+            "no-trigger",
+            "lesson",
+            "Always close SQLite connections before cleanup on Windows.",
+            "",
+            "",
+        )
+        .unwrap_err();
+    assert!(e.contains("when_to_use is required"), "got: {e}");
+}
+
+#[test]
+fn upsert_by_slug_and_thai_trigram_search() {
+    let st = BrainStore::new(Some(tmp_root("upsert")));
+    let r1 = st
+        .save(
+            "demo-docs",
+            "heading-style",
+            "preference",
+            "มาตรฐานการเขียนหัวข้อเอกสารต้องสั้นกระชับและตรงประเด็น",
+            "เมื่อเขียนหัวข้อเอกสารในโปรเจกต์ demo-docs",
+            "",
+        )
+        .unwrap();
+    assert_eq!(jstr(&r1, "action"), "created");
+    let r2 = st
+        .save(
+            "demo-docs",
+            "heading-style",
+            "preference",
+            "มาตรฐานการเขียนหัวข้อเอกสารต้องสั้นกระชับและหลีกเลี่ยงศัพท์ฟุ่มเฟือย",
+            "เมื่อเขียนหัวข้อเอกสารในโปรเจกต์ demo-docs",
+            "",
+        )
+        .unwrap();
+    assert_eq!(jstr(&r2, "action"), "updated");
+    assert_eq!(st.iter_cards().len(), 1);
+
+    let hits = st.read(Some("demo-docs"), Some("หัวข้อ"), None, 8).unwrap();
+    assert_eq!(jint(&hits, "count"), 1);
+    let results = jarr(&hits, "results");
+    assert_eq!(jstr(&results[0], "slug"), "heading-style");
+}
+
+#[test]
+fn forget_archives_and_tombstone_vetoes_relearn() {
+    let root = tmp_root("forget");
+    let st = BrainStore::new(Some(root.clone()));
+    let body = "Never hardcode delegation model in runner config; inherit active session model.";
+    st.save("core", "delegate-rule", "rule", body, "When configuring task delegation", "")
+        .unwrap();
+    let out = st.forget("core", "delegate-rule", "obsolete test").unwrap();
+    assert_eq!(jstr(&out, "action"), "forgotten");
+    let archived = root.join(jstr(&out, "archived_to"));
+    assert!(archived.is_file());
+    assert_eq!(st.iter_cards().len(), 0);
+
+    let e = st
+        .save("core", "delegate-rule-again", "rule", body, "When configuring task delegation", "")
+        .unwrap_err();
+    assert!(e.contains("rejected by tombstone veto"), "got: {e}");
+}
+
+#[test]
+fn source_file_sha256_staleness_and_rebuild_idempotency() {
+    let root = tmp_root("stale");
+    let st = BrainStore::new(Some(root.clone()));
+    let src = root.parent().unwrap().join("sample.py");
+    fs::write(&src, "VALUE = 1\n").unwrap();
+
+    st.save(
+        "memcore",
+        "sample-fact",
+        "fact",
+        "sample.py defines VALUE = 1 as the baseline constant.",
+        "When reading sample.py constants",
+        src.to_str().unwrap(),
+    )
+    .unwrap();
+    let before = st.read(Some("memcore"), None, Some("sample-fact"), 8).unwrap();
+    assert!(!jbool(&before, "stale"));
+
+    fs::write(&src, "VALUE = 2\n").unwrap();
+    let after = st.read(Some("memcore"), None, Some("sample-fact"), 8).unwrap();
+    assert!(jbool(&after, "stale"));
+
+    fs::remove_file(root.join(".memcore").join("index.db")).unwrap();
+    let (cards, _scopes) = st.rebuild().unwrap();
+    assert_eq!(cards, 1);
+    let idx = st.read(Some("memcore"), None, None, 8).unwrap();
+    assert!(jstr(&idx, "index").contains("sample-fact"));
+}
+
+#[test]
+fn mcp_exposes_exactly_three_tools() {
+    let st = BrainStore::new(Some(tmp_root("mcp")));
+    let msg: serde_json::Value =
+        serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+    let resp = mcp::handle_request(&st, &msg).unwrap();
+    let tools = jarr(jget(&resp, "result"), "tools");
+    let names: Vec<String> = tools.iter().map(|t| jstr(t, "name")).collect();
+    assert_eq!(names, vec!["brain_read", "brain_save", "brain_forget"]);
+
+    let save_msg: serde_json::Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brain_save","arguments":{"project":"core","slug":"machine-spec","type":"fact","content":"Workstation with 4-core CPU and 8GB RAM.","when_to_use":"When sizing local models or memory-heavy tools"}}}"#,
+    )
+    .unwrap();
+    let resp = mcp::handle_request(&st, &save_msg).unwrap();
+    let content = jarr(jget(&resp, "result"), "content");
+    let text = jstr(&content[0], "text");
+    assert!(text.contains("\"action\": \"created\""), "got: {text}");
+}
+
+#[test]
+fn auto_rebuild_on_external_obsidian_edit() {
+    let root = tmp_root("obsidian");
+    let st = BrainStore::new(Some(root.clone()));
+    st.save(
+        "core",
+        "obsidian-note",
+        "fact",
+        "Initial note content before manual Obsidian edit.",
+        "When testing external edits",
+        "",
+    )
+    .unwrap();
+    let md_path = root.join("core").join("obsidian-note.md");
+    let text = fs::read_to_string(&md_path)
+        .unwrap()
+        .replace("Initial note", "Edited in Obsidian");
+    fs::write(&md_path, text).unwrap();
+
+    let hits = st.read(None, Some("Obsidian"), None, 8).unwrap();
+    assert_eq!(jint(&hits, "count"), 1);
+    assert!(jstr(&jarr(&hits, "results")[0], "content").contains("Edited in Obsidian"));
+
+    fs::remove_file(&md_path).unwrap();
+    let after = st.read(None, Some("Obsidian"), None, 8).unwrap();
+    assert_eq!(jint(&after, "count"), 0);
+}
+
+#[test]
+fn decay_archives_old_zero_recall_and_protects_core() {
+    let root = tmp_root("decay");
+    let st = BrainStore::new(Some(root.clone()));
+    st.save(
+        "demo-app",
+        "old-unused",
+        "fact",
+        "Old project note that was never recalled once.",
+        "When checking legacy notes",
+        "",
+    )
+    .unwrap();
+    st.save(
+        "core",
+        "standing-core-rule",
+        "rule",
+        "Standing core rule must never be archived by decay.",
+        "Always active",
+        "",
+    )
+    .unwrap();
+    for rel in [
+        "projects/demo-app/old-unused.md",
+        "core/standing-core-rule.md",
+    ] {
+        let p = root.join(rel);
+        let text = fs::read_to_string(&p).unwrap();
+        fs::write(&p, text.replace("updated_at: \"2026-", "updated_at: \"2020-")).unwrap();
+    }
+
+    let dry = st.decay(60, true).unwrap();
+    assert_eq!(jint(&dry, "count"), 1);
+    assert_eq!(jstr(&jarr(&dry, "cards")[0], "slug"), "old-unused");
+
+    let real = st.decay(60, false).unwrap();
+    assert_eq!(jint(&real, "count"), 1);
+    assert!(root
+        .join("archive")
+        .join("decayed")
+        .join("demo-app__old-unused.md")
+        .is_file());
+    assert!(root.join("core").join("standing-core-rule.md").is_file());
+}
+
+#[test]
+fn auto_git_snapshot_preserves_version_history() {
+    let root = tmp_root("git");
+    let st = BrainStore::new(Some(root.clone()));
+    st.ensure_layout().unwrap();
+    let Some(git) = find_git() else {
+        eprintln!("SKIP: no usable git binary found");
+        return;
+    };
+    let run = |args: &[&str]| {
+        let status = Command::new(&git)
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test"]);
+
+    st.save(
+        "demo-app",
+        "api-rule",
+        "decision",
+        "Version 1: use REST JSON endpoints for all client calls.",
+        "When designing demo-app APIs",
+        "",
+    )
+    .unwrap();
+    st.save(
+        "demo-app",
+        "api-rule",
+        "decision",
+        "Version 2: use stdio JSON-RPC for local agent calls.",
+        "When designing demo-app APIs",
+        "",
+    )
+    .unwrap();
+    let out = Command::new(&git)
+        .arg("-C")
+        .arg(&root)
+        .args(["log", "--oneline"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "log: {log}");
+    assert!(lines[0].contains("brain(updated): projects/demo-app/api-rule.md"));
+    assert!(lines[1].contains("brain(created): projects/demo-app/api-rule.md"));
+}
+
+#[test]
+fn incremental_sync_only_reindexes_changed_files() {
+    let root = tmp_root("incremental");
+    let st = BrainStore::new(Some(root.clone()));
+    for i in 0..3 {
+        st.save(
+            "inc",
+            &format!("card-{}", i),
+            "fact",
+            &format!("Incremental card number {} with unique body token-{}.", i, i),
+            "When testing incremental sync",
+            "",
+        )
+        .unwrap();
+    }
+    // Nothing changed on disk -> zero files re-parsed.
+    assert_eq!(st.sync().unwrap(), 0);
+
+    // Touch one card's content -> exactly one file re-parsed.
+    let one = root.join("projects").join("inc").join("card-1.md");
+    let text = fs::read_to_string(&one).unwrap().replace("unique body", "EDITED body");
+    fs::write(&one, text).unwrap();
+    assert_eq!(st.sync().unwrap(), 1);
+
+    let hits = st.read(Some("inc"), Some("EDITED"), None, 8).unwrap();
+    assert_eq!(jint(&hits, "count"), 1);
+
+    // Deleting a file drops it from the index on the next sync.
+    fs::remove_file(root.join("projects").join("inc").join("card-2.md")).unwrap();
+    assert_eq!(st.sync().unwrap(), 0);
+    let hits = st.read(Some("inc"), Some("token-2"), None, 8).unwrap();
+    assert_eq!(jint(&hits, "count"), 0);
+    assert_eq!(st.iter_cards().len(), 2);
+}
+
+#[test]
+fn stale_python_lockfile_does_not_block_rust_writes() {
+    let root = tmp_root("stalelock");
+    let st = BrainStore::new(Some(root.clone()));
+    st.ensure_layout().unwrap();
+    // A leftover O_EXCL lock file from a crashed Python writer used to brick
+    // every later save (5s timeout, forever). The Rust engine uses an OS lock,
+    // so a plain leftover file must be harmless.
+    fs::write(root.join(".memcore").join(".write.lock"), "99999\n").unwrap();
+    let t0 = Instant::now();
+    st.save(
+        "core",
+        "after-stale-lock",
+        "fact",
+        "Saving must succeed even when a stale lock file exists on disk.",
+        "When testing lock recovery",
+        "",
+    )
+    .unwrap();
+    assert!(t0.elapsed().as_secs_f64() < 2.0);
+}
+
+#[test]
+fn held_os_lock_times_out_then_releases() {
+    let root = tmp_root("lockheld");
+    let st = BrainStore::new(Some(root.clone()));
+    st.ensure_layout().unwrap();
+    let lock_path = root.join(".memcore").join(".write.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    let mut held = fd_lock::RwLock::new(file);
+    let guard = held.write().unwrap();
+
+    let err = with_brain_lock(&root, 0.2, || Ok(())).unwrap_err();
+    assert!(err.contains("could not acquire brain lock"), "got: {err}");
+    drop(guard);
+    with_brain_lock(&root, 1.0, || Ok(())).unwrap();
+}
+
+#[test]
+fn frontmatter_render_parse_roundtrip_and_gate_helpers() {
+    let card = Card {
+        slug: "demo-card".into(),
+        scope: "projects/demo".into(),
+        ctype: "decision".into(),
+        project: "demo".into(),
+        when_to_use: "When testing \"quotes\" and ไทย".into(),
+        content: "# Title line\nBody with `code` and ไทย".into(),
+        source_file: "C:\\tmp\\a.py".into(),
+        source_sha256: "abc123".into(),
+        updated_at: "2026-12-16".into(),
+        tags: vec![],
+        legacy_id: String::new(),
+    };
+    let rendered = render_card(&card);
+    assert!(rendered.contains("tags:\n  - decision\n  - demo\n  - memcore"));
+    let parsed = parse_card(&rendered, "file-stem", "projects/demo");
+    assert_eq!(parsed.slug, "demo-card");
+    assert_eq!(parsed.ctype, "decision");
+    assert_eq!(parsed.project, "demo");
+    assert_eq!(parsed.when_to_use, card.when_to_use);
+    assert_eq!(parsed.content, card.content);
+    assert_eq!(parsed.title(), "Title line");
+    assert_eq!(render_card(&parsed), rendered);
+
+    assert_eq!(normalize_slug("--Hello World--").unwrap(), "hello-world");
+    assert!(normalize_slug("a").is_err());
+    assert_eq!(normalize_project(None), "core");
+    assert_eq!(normalize_project(Some(" My Project ")), "my-project");
+    assert_eq!(claim_hash("  Hello   World "), claim_hash("hello world"));
+
+    let tmp = root_tmp("gate");
+    let err = validate_admission("diary", "some long enough content", "when needed", &tmp).unwrap_err();
+    assert!(err.contains("type must be one of"), "got: {err}");
+    let ok = validate_admission("fact", "  some long enough content  ", "when needed", &tmp).unwrap();
+    assert_eq!(ok.0, "fact");
+    assert_eq!(ok.1, "some long enough content");
+}
+
+fn root_tmp(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("memcore-tests")
+        .join(name);
+    fs::create_dir_all(&dir).unwrap();
+    dir.join("tombstones.jsonl")
+}

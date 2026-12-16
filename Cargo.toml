@@ -1,0 +1,31 @@
+[package]
+name = "memcore"
+version = "1.0.0"
+edition = "2021"
+description = "MemCore Personal Brain: Markdown+Git source of truth with ephemeral SQLite FTS5 trigram index and a 3-tool MCP surface"
+license = "MIT"
+
+[[bin]]
+name = "memcore"
+path = "src/main.rs"
+
+[lib]
+name = "memcore"
+path = "src/lib.rs"
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+regex = "1"
+sha2 = "0.10"
+fd-lock = "4"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+debug = false

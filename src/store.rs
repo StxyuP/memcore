@@ -1,0 +1,959 @@
+//! Canonical Markdown Brain store with atomic writes, OS-level file locking, and staleness checks.
+
+use crate::frontmatter::{parse_card, render_card, Card};
+use crate::gate::{
+    append_tombstone, normalize_project, normalize_slug, validate_admission,
+};
+use crate::index::{
+    get_meta, get_stats, mtime_ns, rebuild_index, record_recall, search_cards, sync_index,
+};
+use crate::json::J;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const ACTIVE_TOP_DIRS: [&str; 3] = ["core", "lessons", "projects"];
+
+#[derive(Clone, Debug)]
+pub struct FileEntry {
+    pub rel_path: String,
+    pub scope: String,
+    pub mtime_ns: i64,
+    pub size: i64,
+}
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn expanduser(raw: &str) -> PathBuf {
+    let p = raw.trim();
+    if p == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(p)
+}
+
+fn normalize_lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        use std::path::Component;
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+pub fn resolve_path(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(p)
+    };
+    match fs::canonicalize(&abs) {
+        Ok(c) => strip_verbatim(c),
+        Err(_) => normalize_lexical(&abs),
+    }
+}
+
+pub fn default_brain_root() -> PathBuf {
+    if let Ok(env) = std::env::var("MEMCORE_BRAIN_DIR") {
+        if !env.trim().is_empty() {
+            return resolve_path(&expanduser(&env));
+        }
+    }
+    resolve_path(&home_dir().join(".memcore").join("brain"))
+}
+
+pub fn rel_posix(root: &Path, p: &Path) -> String {
+    let rel = p.strip_prefix(root).unwrap_or(p);
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Read a text file with Python's universal-newline translation (`read_text`).
+pub fn read_text_py(path: &Path) -> std::io::Result<String> {
+    let s = fs::read_to_string(path)?;
+    if s.contains('\r') {
+        Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Ok(s)
+    }
+}
+
+/// Write a text file with Python's platform newline translation (`write_text`).
+pub fn write_text_py(path: &Path, content: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let data = content.replace('\n', "\r\n");
+    #[cfg(not(windows))]
+    let data = content.to_string();
+    fs::write(path, data)
+}
+
+pub fn file_sha256(path_str: &str) -> String {
+    if path_str.is_empty() {
+        return String::new();
+    }
+    let p = expanduser(path_str);
+    if !p.is_file() {
+        return "MISSING".to_string();
+    }
+    let Ok(mut fh) = fs::File::open(&p) else {
+        return "MISSING".to_string();
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        match fh.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return "MISSING".to_string(),
+        }
+    }
+    format!("{:x}", hasher.finalize())[..16].to_string()
+}
+
+pub fn is_stale(source_file: &str, recorded_sha: &str) -> bool {
+    if source_file.is_empty() {
+        return false;
+    }
+    let current = file_sha256(source_file);
+    if current == "MISSING" {
+        return true;
+    }
+    if recorded_sha.is_empty() {
+        return false;
+    }
+    current != recorded_sha
+}
+
+// ---------------------------------------------------------------------------
+// Date helpers (UTC, no chrono)
+// ---------------------------------------------------------------------------
+
+pub fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe as i64 - 719468
+}
+
+pub fn today_utc() -> String {
+    let days = now_epoch_secs().div_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+pub fn now_iso() -> String {
+    let secs = now_epoch_secs();
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+pub fn parse_ymd(s: &str) -> Option<i64> {
+    let head: String = s.chars().take(10).collect();
+    if head.len() != 10 {
+        return None;
+    }
+    let bytes = head.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = head[0..4].parse().ok()?;
+    let m: u32 = head[5..7].parse().ok()?;
+    let d: u32 = head[8..10].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d) * 86400)
+}
+
+// ---------------------------------------------------------------------------
+// Locking + git
+// ---------------------------------------------------------------------------
+
+pub fn with_brain_lock<T>(
+    root: &Path,
+    timeout_sec: f64,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let lock_path = root.join(".memcore").join(".write.lock");
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| e.to_string())?;
+    let mut lock = fd_lock::RwLock::new(file);
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout_sec.max(0.0));
+    loop {
+        match lock.try_write() {
+            Ok(_guard) => return f(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "could not acquire brain lock at {}",
+                        lock_path.display()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+fn run_with_timeout(exe: &Path, args: &[&str], timeout_secs: u64) -> std::io::Result<bool> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait()? {
+            Some(status) => return Ok(status.success()),
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+pub fn find_git() -> Option<PathBuf> {
+    static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let cached = GIT.get_or_init(|| {
+        let mut cands: Vec<String> = Vec::new();
+        if let Ok(v) = std::env::var("MEMCORE_GIT") {
+            if !v.trim().is_empty() {
+                cands.push(v);
+            }
+        }
+        cands.push("git".to_string());
+        cands.push(r"C:\Program Files\Git\cmd\git.exe".to_string());
+        cands.push(r"C:\Program Files\Git\bin\git.exe".to_string());
+        for c in cands {
+            if let Ok(true) = run_with_timeout(Path::new(&c), &["--version"], 5) {
+                return Some(PathBuf::from(c));
+            }
+        }
+        None
+    });
+    cached.clone()
+}
+
+fn move_overwrite(src: &Path, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    match fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            fs::copy(src, dest).map_err(|e| e.to_string())?;
+            fs::remove_file(src).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    }
+}
+
+fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let Ok(ft) = ent.file_type() else { continue };
+        if ft.is_dir() {
+            collect_md(&p, out);
+        } else if ft.is_file()
+            && p.extension()
+                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("md"))
+                .unwrap_or(false)
+        {
+            out.push(p);
+        }
+    }
+}
+
+fn file_mtime_secs(p: &Path) -> i64 {
+    fs::metadata(p)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// BrainStore
+// ---------------------------------------------------------------------------
+
+pub struct BrainStore {
+    pub root: PathBuf,
+}
+
+impl BrainStore {
+    pub fn new(root: Option<PathBuf>) -> Self {
+        let resolved = match root {
+            Some(p) => resolve_path(&p),
+            None => default_brain_root(),
+        };
+        BrainStore { root: resolved }
+    }
+
+    fn meta_dir(&self) -> PathBuf {
+        self.root.join(".memcore")
+    }
+
+    fn tombstone_path(&self) -> PathBuf {
+        self.meta_dir().join("tombstones.jsonl")
+    }
+
+    fn indexes_dir(&self) -> PathBuf {
+        self.meta_dir().join("indexes")
+    }
+
+    pub fn ensure_layout(&self) -> Result<(), String> {
+        for sub in ["core", "lessons", "projects", "archive", ".memcore/indexes"] {
+            fs::create_dir_all(self.root.join(sub)).map_err(|e| e.to_string())?;
+        }
+        let gi = self.root.join(".gitignore");
+        if !gi.exists() {
+            write_text_py(&gi, ".memcore/\n").map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn git_snapshot(&self, message: &str) {
+        if !self.root.join(".git").exists() {
+            return;
+        }
+        let Some(git) = find_git() else {
+            return;
+        };
+        let root_s = self.root.to_string_lossy().to_string();
+        let _ = run_with_timeout(&git, &["-C", &root_s, "add", "-A"], 5);
+        let _ = run_with_timeout(&git, &["-C", &root_s, "commit", "-m", message], 5);
+    }
+
+    fn scope_for(&self, project: &str) -> String {
+        if project == "core" {
+            "core".to_string()
+        } else if project == "lessons" {
+            "lessons".to_string()
+        } else {
+            format!("projects/{}", project)
+        }
+    }
+
+    fn card_path(&self, scope: &str, slug: &str) -> PathBuf {
+        self.root.join(scope).join(format!("{}.md", slug))
+    }
+
+    pub fn iter_cards(&self) -> Vec<(String, Card)> {
+        let mut results = Vec::new();
+        for top in ACTIVE_TOP_DIRS {
+            let base = self.root.join(top);
+            if !base.is_dir() {
+                continue;
+            }
+            let mut files: Vec<PathBuf> = Vec::new();
+            collect_md(&base, &mut files);
+            files.sort();
+            for md in files {
+                let fname = md
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if fname.starts_with('_') {
+                    continue;
+                }
+                let rel = rel_posix(&self.root, &md);
+                let scope = rel_posix(&self.root, md.parent().unwrap_or(&self.root));
+                let Ok(text) = read_text_py(&md) else {
+                    continue;
+                };
+                let stem = md
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let card = parse_card(&text, &stem, &scope);
+                results.push((rel, card));
+            }
+        }
+        results
+    }
+
+    fn list_files(&self) -> Vec<FileEntry> {
+        let mut entries = Vec::new();
+        for top in ACTIVE_TOP_DIRS {
+            let base = self.root.join(top);
+            if !base.is_dir() {
+                continue;
+            }
+            let mut files: Vec<PathBuf> = Vec::new();
+            collect_md(&base, &mut files);
+            files.sort();
+            for md in files {
+                let fname = md
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if fname.starts_with('_') {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(&md) else { continue };
+                entries.push(FileEntry {
+                    rel_path: rel_posix(&self.root, &md),
+                    scope: rel_posix(&self.root, md.parent().unwrap_or(&self.root)),
+                    mtime_ns: mtime_ns(&meta),
+                    size: meta.len() as i64,
+                });
+            }
+        }
+        entries
+    }
+
+    fn vault_signature(&self) -> String {
+        let mut count: i64 = 0;
+        let mut max_mtime: i64 = 0;
+        let mut total_size: i64 = 0;
+        for top in ACTIVE_TOP_DIRS {
+            let base = self.root.join(top);
+            if !base.is_dir() {
+                continue;
+            }
+            let mut files: Vec<PathBuf> = Vec::new();
+            collect_md(&base, &mut files);
+            for md in files {
+                let fname = md
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if fname.starts_with('_') {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(&md) else { continue };
+                count += 1;
+                total_size += meta.len() as i64;
+                let m = mtime_ns(&meta);
+                if m > max_mtime {
+                    max_mtime = m;
+                }
+            }
+        }
+        format!("{}:{}:{}", count, max_mtime, total_size)
+    }
+
+    pub fn rebuild(&self) -> Result<(usize, usize), String> {
+        self.ensure_layout()?;
+        let sig = self.vault_signature();
+        let cards = self.iter_cards();
+        rebuild_index(&self.root, &cards, &sig)
+    }
+
+    fn sync_after_write(&self) -> Result<usize, String> {
+        let sig = self.vault_signature();
+        let entries = self.list_files();
+        sync_index(&self.root, &entries, &sig)
+    }
+
+    /// Incremental index sync against the current vault state; returns the
+    /// number of files re-parsed (changed or new).
+    pub fn sync(&self) -> Result<usize, String> {
+        self.ensure_layout()?;
+        self.sync_after_write()
+    }
+
+    pub fn ensure_index(&self) -> Result<(), String> {
+        let db = self.meta_dir().join("index.db");
+        if !db.exists() {
+            self.rebuild()?;
+            return Ok(());
+        }
+        let meta = get_meta(&self.root, "vault_sig");
+        if meta != self.vault_signature() {
+            self.sync_after_write()?;
+        }
+        Ok(())
+    }
+
+    pub fn read(
+        &self,
+        project: Option<&str>,
+        query: Option<&str>,
+        slug: Option<&str>,
+        limit: i64,
+    ) -> Result<J, String> {
+        self.ensure_index()?;
+        let proj: Option<String> = project
+            .filter(|p| !p.is_empty())
+            .map(|p| normalize_project(Some(p)));
+
+        if let Some(slug_raw) = slug {
+            let norm_slug = normalize_slug(slug_raw)?;
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Some(p) = &proj {
+                candidates.push(self.card_path(&self.scope_for(p), &norm_slug));
+            }
+            candidates.push(self.root.join("core").join(format!("{}.md", norm_slug)));
+            candidates.push(self.root.join("lessons").join(format!("{}.md", norm_slug)));
+            let projects_dir = self.root.join("projects");
+            if let Ok(rd) = fs::read_dir(&projects_dir) {
+                let mut dirs: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                dirs.sort();
+                for d in dirs {
+                    candidates.push(d.join(format!("{}.md", norm_slug)));
+                }
+            }
+            let mut seen: HashSet<PathBuf> = HashSet::new();
+            for p in candidates {
+                if seen.contains(&p) || !p.is_file() {
+                    continue;
+                }
+                seen.insert(p.clone());
+                let rel = rel_posix(&self.root, &p);
+                let scope = rel_posix(&self.root, p.parent().unwrap_or(&self.root));
+                let Ok(text) = read_text_py(&p) else {
+                    continue;
+                };
+                let card = parse_card(&text, &norm_slug, &scope);
+                record_recall(&self.root, &[rel.clone()], &now_iso())?;
+                return Ok(J::obj(vec![
+                    ("mode", J::s("card")),
+                    ("rel_path", J::s(rel)),
+                    ("slug", J::s(card.slug.clone())),
+                    ("project", J::s(card.project.clone())),
+                    ("type", J::s(card.ctype.clone())),
+                    ("when_to_use", J::s(card.when_to_use.clone())),
+                    ("source_file", J::s(card.source_file.clone())),
+                    (
+                        "stale",
+                        J::Bool(is_stale(&card.source_file, &card.source_sha256)),
+                    ),
+                    ("content", J::s(card.content.clone())),
+                ]));
+            }
+            return Ok(J::obj(vec![
+                ("mode", J::s("card")),
+                ("found", J::Bool(false)),
+                ("slug", J::s(norm_slug)),
+            ]));
+        }
+
+        if let Some(q) = query {
+            if !q.trim().is_empty() {
+                let mut hits = search_cards(&self.root, q, proj.as_deref(), limit)?;
+                let rels: Vec<String> = hits
+                    .iter()
+                    .filter_map(|h| h.get("rel_path").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .collect();
+                record_recall(&self.root, &rels, &now_iso())?;
+                for h in hits.iter_mut() {
+                    let source_file = h
+                        .get("source_file")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let source_sha = h
+                        .get("source_sha256")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let stale = is_stale(&source_file, &source_sha);
+                    h.push("stale", J::Bool(stale));
+                }
+                let count = hits.len() as i64;
+                return Ok(J::obj(vec![
+                    ("mode", J::s("search")),
+                    ("query", J::s(q)),
+                    ("count", J::Int(count)),
+                    ("results", J::Arr(hits)),
+                ]));
+            }
+        }
+
+        let mut scopes_to_load: Vec<String> = vec!["core".to_string()];
+        if let Some(p) = &proj {
+            if p != "core" {
+                scopes_to_load.push(self.scope_for(p));
+            }
+        }
+        let mut sections: Vec<String> = Vec::new();
+        for sc in &scopes_to_load {
+            let idx_file = self
+                .indexes_dir()
+                .join(format!("{}.md", sc.replace('/', "__")));
+            if idx_file.is_file() {
+                if let Ok(text) = read_text_py(&idx_file) {
+                    sections.push(text.trim().to_string());
+                }
+            }
+        }
+        let mut available_projects: Vec<String> = Vec::new();
+        if let Ok(rd) = fs::read_dir(self.root.join("projects")) {
+            for ent in rd.flatten() {
+                if ent.path().is_dir() {
+                    available_projects.push(ent.file_name().to_string_lossy().to_string());
+                }
+            }
+        }
+        available_projects.sort();
+        Ok(J::obj(vec![
+            ("mode", J::s("index")),
+            (
+                "loaded_scopes",
+                J::Arr(scopes_to_load.into_iter().map(J::Str).collect()),
+            ),
+            (
+                "available_projects",
+                J::Arr(available_projects.into_iter().map(J::Str).collect()),
+            ),
+            ("index", J::s(sections.join("\n\n"))),
+        ]))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save(
+        &self,
+        project: &str,
+        slug: &str,
+        card_type: &str,
+        content: &str,
+        when_to_use: &str,
+        source_file: &str,
+    ) -> Result<J, String> {
+        self.ensure_layout()?;
+        let proj = normalize_project(Some(project));
+        let norm_slug = normalize_slug(slug)?;
+        let (ctype, body, wtu) =
+            validate_admission(card_type, content, when_to_use, &self.tombstone_path())?;
+
+        let scope = self.scope_for(&proj);
+        let target = self.card_path(&scope, &norm_slug);
+        let mut sha = if !source_file.is_empty() {
+            file_sha256(source_file)
+        } else {
+            String::new()
+        };
+        if sha == "MISSING" {
+            sha = String::new();
+        }
+        let today = today_utc();
+
+        let card = Card {
+            slug: norm_slug.clone(),
+            scope: scope.clone(),
+            ctype: ctype.clone(),
+            project: proj.clone(),
+            when_to_use: wtu,
+            content: body,
+            source_file: source_file.trim().to_string(),
+            source_sha256: sha,
+            updated_at: today,
+            tags: Vec::new(),
+            legacy_id: String::new(),
+        };
+        let rendered = render_card(&card);
+
+        let (action, rel_path) = with_brain_lock(&self.root, 5.0, || {
+            let action = if target.exists() { "updated" } else { "created" };
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let tmp = target.with_extension("md.tmp");
+            write_text_py(&tmp, &rendered).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+            self.sync_after_write()?;
+            let rel = rel_posix(&self.root, &target);
+            self.git_snapshot(&format!("brain({}): {}", action, rel));
+            Ok((action.to_string(), rel))
+        })?;
+
+        Ok(J::obj(vec![
+            ("action", J::s(action)),
+            ("rel_path", J::s(rel_path)),
+            ("slug", J::s(norm_slug)),
+            ("project", J::s(proj)),
+            ("type", J::s(ctype)),
+        ]))
+    }
+
+    pub fn forget(&self, project: &str, slug: &str, reason: &str) -> Result<J, String> {
+        self.ensure_layout()?;
+        let proj = normalize_project(Some(project));
+        let norm_slug = normalize_slug(slug)?;
+        let scope = self.scope_for(&proj);
+        let target = self.card_path(&scope, &norm_slug);
+
+        if !target.is_file() {
+            return Err(format!("card not found: {}/{}.md", scope, norm_slug));
+        }
+        let text = read_text_py(&target).map_err(|e| e.to_string())?;
+        let card = parse_card(&text, &norm_slug, &scope);
+        let now = now_iso();
+        let archive_dest = self
+            .root
+            .join("archive")
+            .join(format!("{}__{}.md", proj, norm_slug));
+
+        let (archived_to, tombstone_hash) = with_brain_lock(&self.root, 5.0, || {
+            move_overwrite(&target, &archive_dest)?;
+            let h = append_tombstone(&self.tombstone_path(), &card.content, &norm_slug, reason, &now)?;
+            self.sync_after_write()?;
+            self.git_snapshot(&format!("brain(forget): {}/{}.md", scope, norm_slug));
+            Ok((
+                rel_posix(&self.root, &archive_dest),
+                h,
+            ))
+        })?;
+
+        Ok(J::obj(vec![
+            ("action", J::s("forgotten")),
+            ("archived_to", J::s(archived_to)),
+            ("tombstone_hash", J::s(tombstone_hash)),
+        ]))
+    }
+
+    pub fn doctor(&self) -> Result<J, String> {
+        self.ensure_index()?;
+        let rows = get_stats(&self.root)?;
+        let mut stale_list: Vec<J> = Vec::new();
+        let mut stale_count: i64 = 0;
+        let mut missing_wtu: i64 = 0;
+        let mut zero_recall: i64 = 0;
+        for r in &rows {
+            if is_stale(&r.source_file, &r.source_sha256) {
+                stale_count += 1;
+                if stale_list.len() < 20 {
+                    stale_list.push(J::obj(vec![
+                        ("rel_path", J::s(r.rel_path.clone())),
+                        ("source_file", J::s(r.source_file.clone())),
+                    ]));
+                }
+            }
+            if r.when_to_use.trim().is_empty() {
+                missing_wtu += 1;
+            }
+            if r.recall_count == 0 {
+                zero_recall += 1;
+            }
+        }
+        Ok(J::obj(vec![
+            (
+                "brain_root",
+                J::s(self.root.to_string_lossy().to_string()),
+            ),
+            ("total_active_cards", J::Int(rows.len() as i64)),
+            ("stale_count", J::Int(stale_count)),
+            ("stale", J::Arr(stale_list)),
+            ("missing_when_to_use_count", J::Int(missing_wtu)),
+            ("zero_recall_count", J::Int(zero_recall)),
+        ]))
+    }
+
+    pub fn graduate(&self, min_recalls: i64) -> Result<J, String> {
+        self.ensure_index()?;
+        let rows = get_stats(&self.root)?;
+        let mut out = Vec::new();
+        for r in rows {
+            if r.recall_count >= min_recalls && r.scope != "core" {
+                out.push(J::obj(vec![
+                    ("rel_path", J::s(r.rel_path)),
+                    ("slug", J::s(r.slug)),
+                    ("project", J::s(r.project)),
+                    ("recall_count", J::Int(r.recall_count)),
+                    ("title", J::s(r.title)),
+                ]));
+            }
+        }
+        Ok(J::Arr(out))
+    }
+
+    pub fn decay(&self, days: i64, dry_run: bool) -> Result<J, String> {
+        self.ensure_index()?;
+        if days < 0 {
+            return Err("days must be >= 0".to_string());
+        }
+        let cutoff = now_epoch_secs() - days * 86400;
+        let mut candidates: Vec<(String, String, String, String)> = Vec::new();
+
+        for r in get_stats(&self.root)? {
+            if r.scope == "core" || r.recall_count > 0 {
+                continue;
+            }
+            let card_path = self.root.join(&r.rel_path);
+            if !card_path.is_file() {
+                continue;
+            }
+            let updated = r.updated_at.trim().to_string();
+            let mut ts = file_mtime_secs(&card_path);
+            if !updated.is_empty() {
+                if let Some(v) = parse_ymd(&updated) {
+                    ts = v;
+                }
+            }
+            if ts <= cutoff {
+                candidates.push((r.rel_path, r.project, r.slug, updated));
+            }
+        }
+
+        let cand_json = |c: &(String, String, String, String), archived: Option<String>| -> J {
+            let mut pairs: Vec<(String, J)> = vec![
+                ("rel_path".into(), J::Str(c.0.clone())),
+                ("project".into(), J::Str(c.1.clone())),
+                ("slug".into(), J::Str(c.2.clone())),
+                ("updated_at".into(), J::Str(c.3.clone())),
+            ];
+            if let Some(a) = archived {
+                pairs.push(("archived_to".into(), J::Str(a)));
+            }
+            J::Obj(pairs)
+        };
+
+        if dry_run || candidates.is_empty() {
+            return Ok(J::obj(vec![
+                ("dry_run", J::Bool(dry_run)),
+                ("days", J::Int(days)),
+                ("count", J::Int(candidates.len() as i64)),
+                (
+                    "cards",
+                    J::Arr(candidates.iter().map(|c| cand_json(c, None)).collect()),
+                ),
+            ]));
+        }
+
+        let moved = with_brain_lock(&self.root, 5.0, || {
+            let mut moved: Vec<(String, String, String, String, String)> = Vec::new();
+            for item in &candidates {
+                let src = self.root.join(&item.0);
+                if !src.is_file() {
+                    continue;
+                }
+                let dest = self
+                    .root
+                    .join("archive")
+                    .join("decayed")
+                    .join(format!("{}__{}.md", item.1, item.2));
+                move_overwrite(&src, &dest)?;
+                moved.push((
+                    item.0.clone(),
+                    item.1.clone(),
+                    item.2.clone(),
+                    item.3.clone(),
+                    rel_posix(&self.root, &dest),
+                ));
+            }
+            self.sync_after_write()?;
+            if !moved.is_empty() {
+                self.git_snapshot(&format!(
+                    "brain(decay): archived {} cold card(s)",
+                    moved.len()
+                ));
+            }
+            Ok(moved)
+        })?;
+
+        Ok(J::obj(vec![
+            ("dry_run", J::Bool(false)),
+            ("days", J::Int(days)),
+            ("count", J::Int(moved.len() as i64)),
+            (
+                "cards",
+                J::Arr(
+                    moved
+                        .iter()
+                        .map(|m| {
+                            cand_json(
+                                &(m.0.clone(), m.1.clone(), m.2.clone(), m.3.clone()),
+                                Some(m.4.clone()),
+                            )
+                        })
+                        .collect(),
+                ),
+            ),
+        ]))
+    }
+}
