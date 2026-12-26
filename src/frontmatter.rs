@@ -15,7 +15,77 @@ pub struct Card {
     pub source_sha256: String,
     pub updated_at: String,
     pub tags: Vec<String>,
+    pub supersedes: String,
+    pub superseded_by: String,
+    pub related: Vec<String>,
     pub legacy_id: String,
+}
+
+/// Build an Obsidian path-safe wikilink `[[rel/no/ext|label]]`.
+pub fn make_wikilink(rel_path: &str, label: &str) -> String {
+    let norm = rel_path.replace('\\', "/");
+    let target = norm.strip_suffix(".md").unwrap_or(&norm);
+    let display = if label.trim().is_empty() {
+        target.rsplit('/').next().unwrap_or(target)
+    } else {
+        label.trim()
+    };
+    format!("[[{}|{}]]", target, display)
+}
+
+/// Extract the target path (without `.md` or display alias) from an Obsidian wikilink.
+pub fn wikilink_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix("[[").and_then(|s| s.strip_suffix("]]"))?;
+    let target = inner.split('|').next().unwrap_or("").trim();
+    if target.is_empty() {
+        return None;
+    }
+    let norm = target.replace('\\', "/");
+    Some(norm.strip_suffix(".md").unwrap_or(&norm).to_string())
+}
+
+/// Insert or replace a scalar YAML frontmatter key without dropping existing fields or body.
+pub fn set_frontmatter_field(text: &str, key: &str, value: &str) -> String {
+    let line_entry = format!("{}: {}", key, yaml_str(value));
+    let Some(caps) = fm_re().captures(text) else {
+        return format!("---\n{}\n---\n\n{}", line_entry, text.trim_start());
+    };
+    let whole = caps.get(0).unwrap();
+    let fm_block = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+    let body = &text[whole.end()..];
+    let nl = if whole.as_str().contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut lines: Vec<String> = fm_block
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+        .collect();
+    let mut replaced = false;
+    for l in lines.iter_mut() {
+        if let Some((k, _)) = l.split_once(':') {
+            if k.trim() == key {
+                *l = line_entry.clone();
+                replaced = true;
+                break;
+            }
+        }
+    }
+    if !replaced {
+        if let Some(tags_idx) = lines.iter().position(|l| l.trim_start().starts_with("tags:")) {
+            lines.insert(tags_idx, line_entry);
+        } else {
+            lines.push(line_entry);
+        }
+    }
+    let body_trimmed = body.trim_start_matches(['\r', '\n']);
+    format!(
+        "---{nl}{}{nl}---{nl}{nl}{}",
+        lines.join(nl),
+        body_trimmed
+    )
 }
 
 impl Card {
@@ -100,6 +170,18 @@ pub fn render_card(card: &Card) -> String {
         format!("source_sha256: {}", yaml_str(&card.source_sha256)),
         format!("updated_at: {}", yaml_str(&card.updated_at)),
     ];
+    if !card.supersedes.is_empty() {
+        lines.push(format!("supersedes: {}", yaml_str(&card.supersedes)));
+    }
+    if !card.superseded_by.is_empty() {
+        lines.push(format!("superseded_by: {}", yaml_str(&card.superseded_by)));
+    }
+    if !card.related.is_empty() {
+        lines.push("related:".to_string());
+        for link in &card.related {
+            lines.push(format!("  - {}", yaml_str(link)));
+        }
+    }
     if !card.legacy_id.is_empty() {
         lines.push(format!("legacy_id: {}", yaml_str(&card.legacy_id)));
     }
@@ -120,13 +202,14 @@ fn fm_re() -> &'static Regex {
 pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
     let mut meta: Vec<(String, String)> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
+    let mut related: Vec<String> = Vec::new();
     let mut body = text;
 
     if let Some(caps) = fm_re().captures(text) {
         let fm_block = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let whole = caps.get(0).unwrap();
         body = &text[whole.end()..];
-        let mut in_tags = false;
+        let mut active_list: Option<&str> = None;
         let mut block_key: Option<(String, bool)> = None;
         let mut block_lines: Vec<String> = Vec::new();
         let flush_block = |meta: &mut Vec<(String, String)>, bk: &mut Option<(String, bool)>, bl: &mut Vec<String>| {
@@ -150,13 +233,18 @@ pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
                 }
                 flush_block(&mut meta, &mut block_key, &mut block_lines);
             }
-            if in_tags {
+            if let Some(list_name) = active_list {
                 let stripped = line.trim();
                 if let Some(rest) = stripped.strip_prefix("- ") {
-                    tags.push(parse_scalar(rest));
+                    let item = parse_scalar(rest);
+                    if list_name == "tags" {
+                        tags.push(item);
+                    } else if list_name == "related" {
+                        related.push(item);
+                    }
                     continue;
                 }
-                in_tags = false;
+                active_list = None;
             }
             let Some((key, val)) = line.split_once(':') else {
                 continue;
@@ -167,7 +255,13 @@ pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
                 if val.starts_with('[') {
                     tags = parse_list(val);
                 } else {
-                    in_tags = true;
+                    active_list = Some("tags");
+                }
+            } else if key == "related" {
+                if val.starts_with('[') {
+                    related = parse_list(val);
+                } else {
+                    active_list = Some("related");
                 }
             } else if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
                 block_key = Some((key.to_string(), val.starts_with('>')));
@@ -214,6 +308,9 @@ pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
         source_sha256: get("source_sha256"),
         updated_at: get("updated_at"),
         tags,
+        supersedes: get("supersedes"),
+        superseded_by: get("superseded_by"),
+        related,
         legacy_id: get("legacy_id"),
     }
 }

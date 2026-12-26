@@ -521,6 +521,9 @@ fn frontmatter_render_parse_roundtrip_and_gate_helpers() {
         source_sha256: "abc123".into(),
         updated_at: "2026-12-16".into(),
         tags: vec![],
+        supersedes: String::new(),
+        superseded_by: String::new(),
+        related: vec![],
         legacy_id: String::new(),
     };
     let rendered = render_card(&card);
@@ -637,6 +640,141 @@ fn save_supersedes_and_surfaces_similar_cards() {
         .join("archive/superseded/demo-app__api-transport-rest.md")
         .is_file());
     assert!(!root.join("projects/demo-app/api-transport-rest.md").exists());
+
+    let new_raw = fs::read_to_string(root.join("projects/demo-app/api-transport-rpc.md")).unwrap();
+    assert!(
+        new_raw.contains("supersedes: \"[[archive/superseded/demo-app__api-transport-rest|api-transport-rest]]\""),
+        "new card missing supersedes link: {new_raw}"
+    );
+    let old_raw =
+        fs::read_to_string(root.join("archive/superseded/demo-app__api-transport-rest.md"))
+            .unwrap();
+    assert!(
+        old_raw.contains("superseded_by: \"[[projects/demo-app/api-transport-rpc|api-transport-rpc]]\""),
+        "archived card missing superseded_by backlink: {old_raw}"
+    );
+}
+
+#[test]
+/// Verify curated related wikilinks, backlinks on read, missing-target warnings, and update preservation.
+fn related_wikilinks_backlinks_and_update_preserves_lineage() {
+    let root = tmp_root("wikilinks");
+    let st = BrainStore::new(Some(root.clone()));
+    st.save(
+        "core",
+        "global-rule",
+        "rule",
+        "Prefer plain Markdown files with auditable frontmatter.",
+        "When designing storage formats",
+        "",
+    )
+    .unwrap();
+    st.save(
+        "demo-app",
+        "auth-policy",
+        "decision",
+        "Use short-lived access tokens signed with Ed25519.",
+        "When touching authentication",
+        "",
+    )
+    .unwrap();
+
+    let created = st
+        .save_with_links(
+            "demo-app",
+            "token-ttl",
+            "decision",
+            "Set access token TTL to 15 minutes with refresh rotation.",
+            "When configuring JWT expiry",
+            "",
+            "",
+            &[
+                "core/global-rule".into(),
+                "auth-policy".into(),
+                "missing-card".into(),
+            ],
+        )
+        .unwrap();
+    let warns = jarr(&created, "warnings");
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("related target not found")),
+        "expected missing related warning, got: {:?}",
+        warns
+    );
+    let rels = jarr(&created, "related");
+    assert_eq!(rels.len(), 2);
+
+    let read_target = st.read(Some("demo-app"), None, Some("auth-policy"), 8).unwrap();
+    let backlinks = jarr(&read_target, "backlinks");
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].as_str().unwrap(), "projects/demo-app/token-ttl.md");
+
+    // Updating the card without passing related must preserve existing links.
+    st.save(
+        "demo-app",
+        "token-ttl",
+        "decision",
+        "Set access token TTL to 10 minutes with strict refresh rotation.",
+        "When configuring JWT expiry",
+        "",
+    )
+    .unwrap();
+    let updated_card = st.read(Some("demo-app"), None, Some("token-ttl"), 8).unwrap();
+    assert_eq!(jarr(&updated_card, "related").len(), 2);
+}
+
+#[test]
+/// Verify superseding a card rewrites incoming related links on other active cards.
+fn supersede_rewrites_incoming_related_links() {
+    let root = tmp_root("rewrite-links");
+    let st = BrainStore::new(Some(root.clone()));
+    st.save(
+        "demo-app",
+        "search-v1",
+        "decision",
+        "Use naive keyword matching for local search.",
+        "When choosing search engine",
+        "",
+    )
+    .unwrap();
+    st.save_with_links(
+        "demo-app",
+        "session-hook",
+        "decision",
+        "Call search-v1 during SessionStart brief.",
+        "When wiring hooks",
+        "",
+        "",
+        &["search-v1".into()],
+    )
+    .unwrap();
+
+    let rep = st
+        .save_with_supersede(
+            "demo-app",
+            "search-v2",
+            "decision",
+            "Use FTS5 trigram search for Thai and English queries.",
+            "When choosing search engine",
+            "",
+            "search-v1",
+        )
+        .unwrap();
+    let updated = jarr(&rep, "updated_links");
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].as_str().unwrap(), "projects/demo-app/session-hook.md");
+
+    let hook_raw = fs::read_to_string(root.join("projects/demo-app/session-hook.md")).unwrap();
+    assert!(
+        hook_raw.contains("[[archive/superseded/demo-app__search-v1|search-v1]]"),
+        "expected rewritten archived link, got: {hook_raw}"
+    );
+    assert!(
+        !hook_raw.contains("[[projects/demo-app/search-v1|"),
+        "dangling link survived rewrite: {hook_raw}"
+    );
 }
 
 #[test]

@@ -109,6 +109,17 @@ pub fn tools_json() -> J {
                                 "supersedes",
                                 prop(Some("Optional existing slug (or 'project/slug') to archive when this card replaces it.")),
                             ),
+                            (
+                                "related",
+                                J::obj(vec![
+                                    ("type", J::s("array")),
+                                    ("items", J::obj(vec![("type", J::s("string"))])),
+                                    (
+                                        "description",
+                                        J::s("Optional related card refs ('slug' or 'project/slug') stored as Obsidian wikilinks."),
+                                    ),
+                                ]),
+                            ),
                         ]),
                     ),
                 ]),
@@ -167,6 +178,22 @@ fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
 
 fn arg_str(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn arg_str_list(args: &Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn envelope(req_id: Option<&Value>, result: J) -> J {
@@ -257,7 +284,8 @@ pub fn handle_request(store: &BrainStore, msg: &Value) -> Option<J> {
                 let wtu = arg_str(&args, "when_to_use").unwrap_or_default();
                 let source = arg_str(&args, "source_file").unwrap_or_default();
                 let supersedes = arg_str(&args, "supersedes").unwrap_or_default();
-                store.save_with_supersede(
+                let related = arg_str_list(&args, "related");
+                store.save_with_links(
                     &project,
                     &slug,
                     &ctype,
@@ -265,6 +293,7 @@ pub fn handle_request(store: &BrainStore, msg: &Value) -> Option<J> {
                     &wtu,
                     &source,
                     &supersedes,
+                    &related,
                 )
             }
             "brain_forget" => {

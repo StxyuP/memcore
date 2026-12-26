@@ -77,6 +77,16 @@ impl Opts {
             .map(|(_, v)| v.as_str())
     }
 
+    fn get_all(&self, k: &str) -> Vec<String> {
+        self.map
+            .iter()
+            .filter(|(key, _)| key == k)
+            .flat_map(|(_, v)| v.split(','))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
     fn req(&self, k: &str) -> Result<String, String> {
         self.get(k)
             .map(|s| s.to_string())
@@ -210,11 +220,13 @@ fn run(args: &[String]) -> Result<i32, String> {
                     "content",
                     "source-file",
                     "supersedes",
+                    "related",
                 ],
                 &[],
             )?;
             let st = BrainStore::new(brain);
-            print_j(&st.save_with_supersede(
+            let related = o.get_all("related");
+            print_j(&st.save_with_links(
                 &o.req("project")?,
                 &o.req("slug")?,
                 &o.req("type")?,
@@ -222,6 +234,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                 &o.req("when")?,
                 o.get("source-file").unwrap_or(""),
                 o.get("supersedes").unwrap_or(""),
+                &related,
             )?);
             Ok(0)
         }

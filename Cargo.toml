@@ -1,6 +1,6 @@
 [package]
 name = "memcore"
-version = "4.2.0"
+version = "4.3.1"
 edition = "2021"
 description = "MemCore Personal Brain: Markdown+Git source of truth with ephemeral SQLite FTS5 trigram index and a 3-tool MCP surface"
 license = "MIT"

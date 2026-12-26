@@ -1,6 +1,8 @@
 //! Canonical Markdown Brain store with atomic writes, OS-level file locking, and staleness checks.
 
-use crate::frontmatter::{parse_card, render_card, Card};
+use crate::frontmatter::{
+    make_wikilink, parse_card, render_card, set_frontmatter_field, wikilink_target, Card,
+};
 use crate::gate::{
     append_tombstone, normalize_project, normalize_slug, validate_admission,
 };
@@ -709,7 +711,24 @@ impl BrainStore {
                 };
                 let card = parse_card(&text, &norm_slug, &scope);
                 record_recall(&self.root, &[rel.clone()], &now_iso())?;
-                return Ok(J::obj(vec![
+                let target_no_ext = rel.strip_suffix(".md").unwrap_or(&rel);
+                let mut backlinks: Vec<String> = Vec::new();
+                for (other_rel, other_card) in self.iter_cards() {
+                    if other_rel == rel {
+                        continue;
+                    }
+                    let points_here = other_card
+                        .related
+                        .iter()
+                        .chain(std::iter::once(&other_card.supersedes))
+                        .any(|lk| wikilink_target(lk).as_deref() == Some(target_no_ext));
+                    if points_here {
+                        backlinks.push(other_rel);
+                    }
+                }
+                backlinks.sort();
+                backlinks.dedup();
+                let mut pairs = vec![
                     ("mode", J::s("card")),
                     ("rel_path", J::s(rel)),
                     ("slug", J::s(card.slug.clone())),
@@ -721,8 +740,27 @@ impl BrainStore {
                         "stale",
                         J::Bool(is_stale(&self.root, &card.source_file, &card.source_sha256)),
                     ),
-                    ("content", J::s(card.content.clone())),
-                ]));
+                ];
+                if !card.supersedes.is_empty() {
+                    pairs.push(("supersedes", J::s(card.supersedes)));
+                }
+                if !card.superseded_by.is_empty() {
+                    pairs.push(("superseded_by", J::s(card.superseded_by)));
+                }
+                if !card.related.is_empty() {
+                    pairs.push((
+                        "related",
+                        J::Arr(card.related.into_iter().map(J::Str).collect()),
+                    ));
+                }
+                if !backlinks.is_empty() {
+                    pairs.push((
+                        "backlinks",
+                        J::Arr(backlinks.into_iter().map(J::Str).collect()),
+                    ));
+                }
+                pairs.push(("content", J::s(card.content.clone())));
+                return Ok(J::obj(pairs));
             }
             return Ok(J::obj(vec![
                 ("mode", J::s("card")),
@@ -860,6 +898,59 @@ impl BrainStore {
         source_file: &str,
         supersedes: &str,
     ) -> Result<J, String> {
+        self.save_with_links(
+            project,
+            slug,
+            card_type,
+            content,
+            when_to_use,
+            source_file,
+            supersedes,
+            &[],
+        )
+    }
+
+    /// Resolve a card reference (`slug` or `project/slug`) to `(project, slug, path)`.
+    fn resolve_card_ref(&self, current_proj: &str, raw: &str) -> Result<Option<(String, String, PathBuf)>, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if let Some((p, s)) = trimmed.split_once('/') {
+            let ref_proj = normalize_project(Some(p));
+            let ref_slug = normalize_slug(s)?;
+            let path = self.card_path(&self.scope_for(&ref_proj), &ref_slug);
+            return Ok(Some((ref_proj, ref_slug, path)));
+        }
+        let ref_slug = normalize_slug(trimmed)?;
+        let same_path = self.card_path(&self.scope_for(current_proj), &ref_slug);
+        if same_path.is_file() {
+            return Ok(Some((current_proj.to_string(), ref_slug, same_path)));
+        }
+        for fallback_proj in ["core", "lessons"] {
+            if fallback_proj != current_proj {
+                let p = self.card_path(fallback_proj, &ref_slug);
+                if p.is_file() {
+                    return Ok(Some((fallback_proj.to_string(), ref_slug, p)));
+                }
+            }
+        }
+        Ok(Some((current_proj.to_string(), ref_slug, same_path)))
+    }
+
+    /// Upsert a card with optional two-way `supersedes` and curated `related` Obsidian wikilinks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_with_links(
+        &self,
+        project: &str,
+        slug: &str,
+        card_type: &str,
+        content: &str,
+        when_to_use: &str,
+        source_file: &str,
+        supersedes: &str,
+        related: &[String],
+    ) -> Result<J, String> {
         self.ensure_layout()?;
         let proj = normalize_project(Some(project));
         let norm_slug = normalize_slug(slug)?;
@@ -890,6 +981,68 @@ impl BrainStore {
 
         let scope = self.scope_for(&proj);
         let target = self.card_path(&scope, &norm_slug);
+        let new_rel = rel_posix(&self.root, &target);
+        let existing_card = if target.is_file() {
+            read_text_py(&target)
+                .ok()
+                .map(|t| parse_card(&t, &norm_slug, &scope))
+        } else {
+            None
+        };
+
+        let mut warnings: Vec<String> = Vec::new();
+        let mut resolved_related: Vec<String> = Vec::new();
+        if !related.is_empty() {
+            for raw_ref in related {
+                let Some((r_proj, r_slug, r_path)) = self.resolve_card_ref(&proj, raw_ref)? else {
+                    continue;
+                };
+                if r_proj == proj && r_slug == norm_slug {
+                    continue;
+                }
+                if r_path.is_file() {
+                    let link = make_wikilink(&rel_posix(&self.root, &r_path), &r_slug);
+                    if !resolved_related.contains(&link) {
+                        resolved_related.push(link);
+                    }
+                } else {
+                    warnings.push(format!(
+                        "related target not found: {}",
+                        rel_posix(&self.root, &r_path)
+                    ));
+                }
+            }
+        } else if let Some(prev) = &existing_card {
+            resolved_related = prev.related.clone();
+        }
+
+        let sup_archive_dest = sup_target.as_ref().map(|(sup_proj, sup_slug, _)| {
+            self.root
+                .join("archive")
+                .join("superseded")
+                .join(format!("{}__{}.md", sup_proj, sup_slug))
+        });
+        let sup_exists = sup_target
+            .as_ref()
+            .map(|(_, _, p)| p.is_file())
+            .unwrap_or(false);
+        let supersedes_link = if sup_exists {
+            if let (Some((_, sup_slug, _)), Some(dst)) = (&sup_target, &sup_archive_dest) {
+                make_wikilink(&rel_posix(&self.root, dst), sup_slug)
+            } else {
+                String::new()
+            }
+        } else {
+            existing_card
+                .as_ref()
+                .map(|prev| prev.supersedes.clone())
+                .unwrap_or_default()
+        };
+        let superseded_by_link = existing_card
+            .as_ref()
+            .map(|prev| prev.superseded_by.clone())
+            .unwrap_or_default();
+
         let source_trimmed = source_file.trim();
         let mut source_missing = false;
         let mut sha = if !source_trimmed.is_empty() {
@@ -914,12 +1067,15 @@ impl BrainStore {
             source_sha256: sha,
             updated_at: today,
             tags: Vec::new(),
+            supersedes: supersedes_link,
+            superseded_by: superseded_by_link,
+            related: resolved_related.clone(),
             legacy_id: String::new(),
         };
         let card_title = card.title();
         let rendered = render_card(&card);
 
-        let (action, rel_path, superseded_to, git_warn) = with_brain_lock(&self.root, 5.0, || {
+        let (action, rel_path, superseded_to, updated_links, git_warn) = with_brain_lock(&self.root, 5.0, || {
             let action = if target.exists() { "updated" } else { "created" };
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -931,28 +1087,58 @@ impl BrainStore {
             let rel = rel_posix(&self.root, &target);
             let mut snap_paths: Vec<String> = vec![rel.clone()];
             let mut superseded_rel: Option<String> = None;
-            if let Some((sup_proj, sup_slug, sup_path)) = &sup_target {
+            let mut rewritten_links: Vec<String> = Vec::new();
+            if let (Some((_, sup_slug, sup_path)), Some(archive_dest)) = (&sup_target, &sup_archive_dest) {
                 if sup_path.is_file() {
-                    let archive_dest = self
-                        .root
-                        .join("archive")
-                        .join("superseded")
-                        .join(format!("{}__{}.md", sup_proj, sup_slug));
                     let sup_src_rel = rel_posix(&self.root, sup_path);
-                    move_overwrite(sup_path, &archive_dest)?;
-                    let sup_dst_rel = rel_posix(&self.root, &archive_dest);
-                    snap_paths.push(sup_src_rel);
+                    let old_text = read_text_py(sup_path).map_err(|e| e.to_string())?;
+                    let backlink = make_wikilink(&new_rel, &norm_slug);
+                    let updated_old = set_frontmatter_field(&old_text, "superseded_by", &backlink);
+                    move_overwrite(sup_path, archive_dest)?;
+                    let sup_tmp = archive_dest.with_extension("md.tmp");
+                    write_text_py(&sup_tmp, &updated_old).map_err(|e| e.to_string())?;
+                    move_overwrite(&sup_tmp, archive_dest)?;
+                    let sup_dst_rel = rel_posix(&self.root, archive_dest);
+                    snap_paths.push(sup_src_rel.clone());
                     snap_paths.push(sup_dst_rel.clone());
-                    superseded_rel = Some(sup_dst_rel);
+                    superseded_rel = Some(sup_dst_rel.clone());
+
+                    // Rewrite active cards referencing the moved card so Obsidian leaves zero ghost nodes.
+                    let old_no_ext = sup_src_rel.strip_suffix(".md").unwrap_or(&sup_src_rel);
+                    let archived_link = make_wikilink(&sup_dst_rel, sup_slug);
+                    for (other_rel, mut other_card) in self.iter_cards() {
+                        if other_rel == rel {
+                            continue;
+                        }
+                        let mut changed = false;
+                        for lk in other_card.related.iter_mut() {
+                            if wikilink_target(lk).as_deref() == Some(old_no_ext) {
+                                *lk = archived_link.clone();
+                                changed = true;
+                            }
+                        }
+                        if wikilink_target(&other_card.supersedes).as_deref() == Some(old_no_ext) {
+                            other_card.supersedes = archived_link.clone();
+                            changed = true;
+                        }
+                        if changed {
+                            let other_path = self.root.join(&other_rel);
+                            let other_tmp = other_path.with_extension("md.tmp");
+                            write_text_py(&other_tmp, &render_card(&other_card))
+                                .map_err(|e| e.to_string())?;
+                            move_overwrite(&other_tmp, &other_path)?;
+                            snap_paths.push(other_rel.clone());
+                            rewritten_links.push(other_rel);
+                        }
+                    }
                 }
             }
             self.sync_after_write()?;
             let warn = self.git_snapshot(&snap_paths, &format!("brain({}): {}", action, rel));
-            Ok((action.to_string(), rel, superseded_rel, warn))
+            Ok((action.to_string(), rel, superseded_rel, rewritten_links, warn))
         })?;
 
         let similar = find_similar_cards(&self.root, &proj, &norm_slug, &card_title, 3);
-        let mut warnings: Vec<String> = Vec::new();
         if source_missing {
             warnings.push(format!("source_file does not exist: {}", source_trimmed));
         }
@@ -976,6 +1162,18 @@ impl BrainStore {
         ];
         if let Some(sup_rel) = superseded_to {
             out.push(("superseded", J::s(sup_rel)));
+        }
+        if !updated_links.is_empty() {
+            out.push((
+                "updated_links",
+                J::Arr(updated_links.into_iter().map(J::Str).collect()),
+            ));
+        }
+        if !resolved_related.is_empty() {
+            out.push((
+                "related",
+                J::Arr(resolved_related.into_iter().map(J::Str).collect()),
+            ));
         }
         if !similar.is_empty() {
             out.push(("similar_existing", J::Arr(similar)));

@@ -6,7 +6,7 @@ description: >-
   Use for durable cross-session facts, decisions, lessons, and preferences.
 license: MIT
 metadata:
-  version: "4.2.0"
+  version: "4.3.1"
 ---
 
 # MemCore — Personal Brain
@@ -17,11 +17,11 @@ Markdown files in `~/.memcore/brain` (linked into Obsidian at `C:\Users\gugmn\Wo
 
 - `brain_read(project?, query?, slug?, compact?)`
   - No `query`/`slug`: loads compact index for `core` + `project` (plus `lessons_count`).
-  - With `slug`: reads a specific card and checks `source_file` SHA-256 staleness.
+  - With `slug`: reads a specific card, checks `source_file` SHA-256 staleness, and returns `supersedes` / `superseded_by` / `related` / `backlinks` when present.
   - With `query`: searches Thai/English content via FTS5 `trigram` (`compact: true` returns snippets).
-- `brain_save(project, slug, type, content, when_to_use, source_file?, supersedes?)`
-  - Upserts by `project + slug` (overwrites existing file; Git tracks history).
-  - Enforces admission gate: rejects worklogs/commit summaries, requires `when_to_use`, respects tombstone vetoes (`archive/tombstones.jsonl`), returns `similar_existing` hints, and archives `supersedes` targets to `archive/superseded/`.
+- `brain_save(project, slug, type, content, when_to_use, source_file?, supersedes?, related?)`
+  - Upserts by `project + slug` (overwrites existing file; Git tracks history; preserves existing links when omitted).
+  - Enforces admission gate: rejects worklogs/commit summaries, requires `when_to_use`, respects tombstone vetoes (`archive/tombstones.jsonl`), returns `similar_existing` hints, writes two-way Obsidian wikilinks for `supersedes` (archiving the old card to `archive/superseded/`) and curated `related` refs.
 - `brain_forget(project, slug, reason)`
   - Archives the card out of active recall and records a tombstone hash.
 
