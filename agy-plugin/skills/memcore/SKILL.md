@@ -11,7 +11,7 @@ metadata:
 
 # MemCore — Personal Brain
 
-Markdown files in `~/.memcore/brain` (linked into Obsidian at `C:\Users\gugmn\Workspace\brain`) are the canonical source of truth. Everything under `.memcore/` (`index.db`, `indexes/`) is ephemeral and auto-rebuilds transparently whenever files change in Obsidian or Git.
+Markdown files in `~/.memcore/brain` (optionally linked into Obsidian) are the canonical source of truth. Everything under `.memcore/` (`index.db`, `indexes/`) is ephemeral and auto-rebuilds transparently whenever files change in Obsidian or Git.
 
 ## Runtime MCP Tools (3 Tools)
 
@@ -21,7 +21,7 @@ Markdown files in `~/.memcore/brain` (linked into Obsidian at `C:\Users\gugmn\Wo
   - With `query`: searches Thai/English content via FTS5 `trigram` (`compact: true` returns snippets).
 - `brain_save(project, slug, type, content, when_to_use, source_file?, supersedes?, related?)`
   - Upserts by `project + slug` (overwrites existing file; Git tracks history; preserves existing links when omitted).
-  - Enforces admission gate: rejects worklogs/commit summaries, requires `when_to_use`, respects tombstone vetoes (`archive/tombstones.jsonl`), returns `similar_existing` hints, writes two-way Obsidian wikilinks for `supersedes` (archiving the old card to `archive/superseded/`) and curated `related` refs.
+  - Enforces admission gate: rejects worklogs/commit summaries, requires `when_to_use`, respects tombstone vetoes (`archive/tombstones.jsonl`), returns `similar_existing` hints, writes two-way Obsidian wikilinks for `supersedes` (archiving the old card to `archive/superseded/` and rewriting incoming `related`/`supersedes` refs, reported in `updated_links`), and curated `related` refs.
 - `brain_forget(project, slug, reason)`
   - Archives the card out of active recall and records a tombstone hash.
 
@@ -43,4 +43,4 @@ Markdown files in `~/.memcore/brain` (linked into Obsidian at `C:\Users\gugmn\Wo
 
 ## Engine
 
-Single Rust binary installed at `~/.cargo/bin/memcore.exe` (source `C:\Users\gugmn\.memcore\repo`, rebuild with `cargo install --path .`). No Python runtime for the engine; writes use an OS advisory lock plus temp-file rename and auto-commit a git snapshot when the vault has `.git`.
+Single Rust binary installed on `PATH` (e.g. `~/.cargo/bin/memcore` from `https://github.com/StxyuP/memcore`, rebuild with `cargo install --path .`). No Python runtime for the engine; writes use an OS advisory lock plus temp-file rename and auto-commit a git snapshot when the vault has `.git`.
