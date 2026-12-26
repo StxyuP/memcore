@@ -1523,17 +1523,22 @@ fn detect_agy_project(stdin_json: &str) -> Option<String> {
             cands.push(cwd.to_string());
         }
     }
+    let local_user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
+        .to_lowercase();
     for raw in cands {
-        let name = Path::new(&raw)
-            .file_name()
-            .and_then(|s| s.to_str())
+        let name = raw
+            .trim()
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
             .unwrap_or("")
             .trim();
+        let lower = name.to_lowercase();
         if !name.is_empty()
-            && !matches!(
-                name.to_lowercase().as_str(),
-                "scratch" | "home" | "workspace" | "gugmn"
-            )
+            && !matches!(lower.as_str(), "scratch" | "home" | "workspace" | "users")
+            && (local_user.is_empty() || lower != local_user)
         {
             return Some(name.to_string());
         }
