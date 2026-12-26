@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="MemCore SHA-256 Source Drift Detection">
+  <rect x="0" y="0" width="1200" height="300" rx="18" fill="#0D1117"/>
+  <rect x="1" y="1" width="1198" height="298" rx="17" fill="none" stroke="#263248" stroke-width="1.5"/>
+
+  <text x="48" y="48" fill="#F59E0B" font-family="ui-monospace, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">SHOWCASE 02 · STALE-SOURCE DRIFT ALERT</text>
+  <text x="48" y="80" fill="#F1F5F9" font-family="ui-sans-serif, 'Segoe UI', Inter, sans-serif" font-size="26" font-weight="700">When your code changes, MemCore warns the AI immediately.</text>
+  <text x="1152" y="48" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="13">memcore brief · 114.6 ms</text>
+
+  <!-- Left: source file edit -->
+  <g transform="translate(48, 112)">
+    <rect x="0" y="0" width="490" height="148" rx="12" fill="#121826" stroke="#263248" stroke-width="1.4"/>
+    <text x="22" y="30" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="13.5" font-weight="600">src/search.rs  (modified)</text>
+    <line x1="0" y1="44" x2="490" y2="44" stroke="#263248"/>
+    <text x="22" y="72" fill="#FCA5A5" font-family="ui-monospace, Consolas, monospace" font-size="14">- pub const SEARCH_BACKEND: &amp;str = &quot;keyword-v1&quot;;</text>
+    <rect x="16" y="84" width="458" height="28" rx="6" fill="#10B981" fill-opacity="0.14"/>
+    <text x="22" y="103" fill="#10B981" font-family="ui-monospace, Consolas, monospace" font-size="14">+ pub const SEARCH_BACKEND: &amp;str = &quot;fts5-trigram&quot;;</text>
+    <text x="22" y="132" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="12.5">SHA-256 mismatch detected automatically</text>
+  </g>
+
+  <!-- Arrow -->
+  <g>
+    <line x1="546" y1="186" x2="606" y2="186" stroke="#F59E0B" stroke-width="2.2"/>
+    <polygon points="606,180 618,186 606,192" fill="#F59E0B"/>
+  </g>
+
+  <!-- Right: brief alert -->
+  <g transform="translate(626, 112)">
+    <rect x="0" y="0" width="526" height="148" rx="12" fill="#121826" stroke="#F59E0B" stroke-width="1.6"/>
+    <text x="22" y="30" fill="#F59E0B" font-family="ui-monospace, Consolas, monospace" font-size="13.5" font-weight="700">SessionStart Hook · brief output</text>
+    <line x1="0" y1="44" x2="526" y2="44" stroke="#263248"/>
+    <rect x="20" y="60" width="486" height="36" rx="8" fill="#F59E0B" fill-opacity="0.16" stroke="#F59E0B" stroke-opacity="0.6"/>
+    <text x="34" y="83" fill="#F59E0B" font-family="ui-monospace, Consolas, monospace" font-size="15" font-weight="700">total_stale_count: 1  →  search-engine-v1</text>
+    <text x="22" y="122" fill="#F1F5F9" font-family="ui-sans-serif, 'Segoe UI', Inter, sans-serif" font-size="15">AI checks the new code before trusting an outdated note.</text>
+  </g>
+</svg>

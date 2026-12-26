@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="MemCore Two-Way Wikilink Lineage and Zero Ghost Nodes">
+  <rect x="0" y="0" width="1200" height="320" rx="18" fill="#0D1117"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#263248" stroke-width="1.5"/>
+
+  <text x="48" y="48" fill="#22D3EE" font-family="ui-monospace, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">SHOWCASE 01 · TWO-WAY WIKILINK LINEAGE</text>
+  <text x="48" y="80" fill="#F1F5F9" font-family="ui-sans-serif, 'Segoe UI', Inter, sans-serif" font-size="26" font-weight="700">Replace old decisions without broken links or ghost nodes.</text>
+  <text x="1152" y="48" text-anchor="end" fill="#10B981" font-family="ui-monospace, Consolas, monospace" font-size="13" font-weight="600">0 broken links · v4.3.1</text>
+
+  <!-- Active replacement card -->
+  <g transform="translate(48, 114)">
+    <rect x="0" y="0" width="372" height="162" rx="12" fill="#121826" stroke="#10B981" stroke-opacity="0.7" stroke-width="1.5"/>
+    <circle cx="22" cy="24" r="5" fill="#10B981"/>
+    <text x="36" y="29" fill="#F1F5F9" font-family="ui-monospace, Consolas, monospace" font-size="15" font-weight="600">fts5-trigram-search.md</text>
+    <text x="350" y="29" text-anchor="end" fill="#10B981" font-family="ui-monospace, Consolas, monospace" font-size="12">ACTIVE</text>
+    <line x1="0" y1="46" x2="372" y2="46" stroke="#263248"/>
+    <text x="20" y="76" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="13">type: decision · project: memcore</text>
+    <rect x="18" y="92" width="336" height="32" rx="6" fill="#10B981" fill-opacity="0.14"/>
+    <text x="28" y="113" fill="#10B981" font-family="ui-monospace, Consolas, monospace" font-size="12.5">supersedes: [[memcore__search-engine-v1]]</text>
+    <text x="20" y="146" fill="#22D3EE" font-family="ui-monospace, Consolas, monospace" font-size="12.5">related: [[why-plain-markdown]], [[session-start]]</text>
+  </g>
+
+  <!-- Two-way arrows -->
+  <g>
+    <line x1="424" y1="180" x2="494" y2="180" stroke="#10B981" stroke-width="2"/>
+    <polygon points="494,174 504,180 494,186" fill="#10B981"/>
+    <line x1="504" y1="208" x2="434" y2="208" stroke="#EF4444" stroke-width="2"/>
+    <polygon points="434,202 424,208 434,214" fill="#EF4444"/>
+    <text x="464" y="166" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="11.5">2-way</text>
+  </g>
+
+  <!-- Archived card -->
+  <g transform="translate(508, 114)">
+    <rect x="0" y="0" width="340" height="162" rx="12" fill="#121826" stroke="#EF4444" stroke-opacity="0.7" stroke-width="1.5"/>
+    <circle cx="22" cy="24" r="5" fill="#EF4444"/>
+    <text x="36" y="29" fill="#F1F5F9" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="600">memcore__search-engine-v1</text>
+    <text x="320" y="29" text-anchor="end" fill="#EF4444" font-family="ui-monospace, Consolas, monospace" font-size="12">OLD</text>
+    <line x1="0" y1="46" x2="340" y2="46" stroke="#263248"/>
+    <text x="20" y="76" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="13">archive/superseded/</text>
+    <rect x="18" y="92" width="304" height="32" rx="6" fill="#EF4444" fill-opacity="0.14"/>
+    <text x="28" y="113" fill="#FCA5A5" font-family="ui-monospace, Consolas, monospace" font-size="12.5">superseded_by: [[fts5-trigram-search]]</text>
+    <text x="20" y="146" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="12.5">kept in Git · excluded from recall</text>
+  </g>
+
+  <!-- Auto-rewrite arrow -->
+  <g>
+    <line x1="852" y1="194" x2="884" y2="194" stroke="#F59E0B" stroke-width="2" stroke-dasharray="4 3"/>
+    <polygon points="884,188 894,194 884,200" fill="#F59E0B"/>
+  </g>
+
+  <!-- Rewritten sibling notes -->
+  <g transform="translate(898, 114)">
+    <rect x="0" y="0" width="254" height="162" rx="12" fill="#121826" stroke="#F59E0B" stroke-opacity="0.7" stroke-width="1.5"/>
+    <circle cx="22" cy="24" r="5" fill="#F59E0B"/>
+    <text x="36" y="29" fill="#F1F5F9" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="600">AUTO-REWRITTEN</text>
+    <line x1="0" y1="46" x2="254" y2="46" stroke="#263248"/>
+    <text x="18" y="76" fill="#22D3EE" font-family="ui-monospace, Consolas, monospace" font-size="12.5">session-start-hook.md</text>
+    <text x="18" y="98" fill="#22D3EE" font-family="ui-monospace, Consolas, monospace" font-size="12.5">obsidian-human-window.md</text>
+    <rect x="18" y="114" width="218" height="30" rx="6" fill="#F59E0B" fill-opacity="0.14"/>
+    <text x="127" y="134" text-anchor="middle" fill="#F59E0B" font-family="ui-monospace, Consolas, monospace" font-size="12">2 linked notes updated</text>
+  </g>
+</svg>

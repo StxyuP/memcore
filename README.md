@@ -4,31 +4,60 @@
 
 <h1>MemCore</h1>
 
-<p><strong>A Personal Brain for AI agents — plain Markdown + Git as source of truth, a disposable SQLite FTS5 trigram index, and a 3-tool MCP server in one 3.87 MB Rust binary.</strong></p>
+<p><strong>A Personal Brain for AI agents — plain Markdown + Git as source of truth, a disposable SQLite FTS5 trigram index, and a 3-tool MCP server in one 3.91 MB Rust binary.</strong></p>
 
 <p>
   <img alt="Language" src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" />
-  <img alt="Version" src="https://img.shields.io/badge/version-4.2.0-22d3ee?style=flat-square" />
-  <img alt="Binary" src="https://img.shields.io/badge/release_binary-3.87_MB-6366f1?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-4.3.1-22d3ee?style=flat-square" />
+  <img alt="Binary" src="https://img.shields.io/badge/release_binary-3.91_MB-6366f1?style=flat-square" />
   <img alt="MCP" src="https://img.shields.io/badge/MCP-3_tools-10b981?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-22%2F22_passing-22c55e?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-24%2F24_passing-22c55e?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" />
 </p>
 
 <table>
   <tr>
+    <td><a href="#in-action">In Action</a></td>
     <td><a href="#why-memcore">Why MemCore</a></td>
     <td><a href="#comparison">Comparison</a></td>
     <td><a href="#features">Features</a></td>
     <td><a href="#quick-start">Quick Start</a></td>
     <td><a href="#mcp-surface">MCP &amp; CLI</a></td>
-    <td><a href="#architecture">Architecture</a></td>
   </tr>
 </table>
 
 </div>
 
 <br/>
+
+<a id="in-action"></a>
+## In Action
+
+<p align="center">
+  <a href="assets/demo.gif"><img src="assets/demo.gif" width="100%" alt="MemCore v4.3 workflow: new chat forgets, AI saves decision to Markdown, browse in Obsidian Table and Graph, new chat recalls it automatically" /></a>
+  <br/>
+  <sub>Finish a task → AI saves it as plain Markdown → browse in Obsidian → the next chat remembers automatically.</sub>
+</p>
+
+<p align="center">
+  <a href="assets/showcase-wikilinks.svg"><img src="assets/showcase-wikilinks.svg" width="100%" alt="Two-way supersedes and superseded_by wikilinks with automatic rewrite of sibling related links and zero ghost nodes" /></a>
+  <br/>
+  <sub><b>Two-way wikilink lineage:</b> replacing a note archives the old one, links both directions, and rewrites sibling references — zero ghost nodes in Obsidian Graph View.</sub>
+</p>
+
+<p align="center">
+  <a href="assets/showcase-drift.svg"><img src="assets/showcase-drift.svg" width="100%" alt="SHA-256 source drift detection flags outdated memory on memcore brief in 114.6 ms" /></a>
+  <br/>
+  <sub><b>Code-aware drift alerts:</b> when a tracked source file changes, <code>memcore brief</code> flags the outdated note before the AI trusts it.</sub>
+</p>
+
+<p align="center">
+  <a href="assets/showcase-disposable.svg"><img src="assets/showcase-disposable.svg" width="100%" alt="Edit in Obsidian, delete .memcore, rebuild in 132.3 ms, recall in 71.1 ms" /></a>
+  <br/>
+  <sub><b>Disposable index &amp; human control:</b> edit any card in Obsidian, wipe <code>.memcore/</code> completely, and rebuild everything from Markdown + Git.</sub>
+</p>
+
+> Try the self-documenting vault yourself in Obsidian: [`examples/demo-vault/`](examples/demo-vault/README.md) (`powershell -ExecutionPolicy Bypass -File .\examples\demo-vault\run_demo.ps1`).
 
 <a id="why-memcore"></a>
 ## Why MemCore
@@ -40,7 +69,7 @@ Most AI memory systems bury what your agent knows inside opaque databases that s
 - **Files outlive databases.** Every memory is a readable Markdown card with YAML frontmatter. Open it in Obsidian, VS Code, or any terminal. Edit, rename, or delete it — your edits *are* the truth.
 - **Indexes are genuinely disposable.** `.memcore/` holds only derived caches (`index.db` and compact TOCs). Delete `.memcore/` anytime and MemCore rebuilds it transparently, while forgotten-claim vetoes survive in Git-tracked `archive/tombstones.jsonl`.
 - **Memory is selective, not a diary.** A noisy brain poisons every turn. MemCore blocks commit/worklog spam, demands a trigger (`when_to_use`), flags near-duplicates on save, and archives superseded cards cleanly.
-- **Zero runtime, zero daemon.** One stripped native binary (`3.87 MB`, bundled SQLite with FTS5) runs the CLI, MCP stdio server, and SessionStart hook directly. No Python, no Node, no virtualenv, no background service.
+- **Zero runtime, zero daemon.** One stripped native binary (`3.91 MB`, bundled SQLite with FTS5) runs the CLI, MCP stdio server, and SessionStart hook directly. No Python, no Node, no virtualenv, no background service.
 
 <a id="comparison"></a>
 ## MemCore vs. Typical Agent Memory Systems
@@ -54,7 +83,7 @@ Most AI memory systems bury what your agent knows inside opaque databases that s
 | **Noise control** | Built-in admission gate, tombstones, `supersedes`, `similar_existing` | Append-only piles that contradict themselves |
 | **Code staleness** | SHA-256 `source_file` checks flag `[STALE]` on change/delete | No link to underlying source files |
 | **Destructive-prune safety** | `decay` refuses to run on empty recall telemetry unless `--force` | Silent wipe if stats reset |
-| **Runtime footprint** | Single `3.87 MB` Rust binary (zero daemon) | Python/Node server + vector DB process |
+| **Runtime footprint** | Single `3.91 MB` Rust binary (zero daemon) | Python/Node server + vector DB process |
 
 <a id="features"></a>
 ## Features People Actually Keep
@@ -113,8 +142,8 @@ Requires only a Rust toolchain. `cargo install --path .` installs `memcore.exe` 
 
 | Tool | Purpose | Key Options |
 |---|---|---|
-| `brain_read` | Index TOC, exact card lookup, or FTS5 search | `project?`, `query?`, `slug?`, `limit?`, `compact?` |
-| `brain_save` | Gate-checked upsert with duplicate hints | `project`, `slug`, `type`, `content`, `when_to_use`, `source_file?`, `supersedes?` |
+| `brain_read` | Index TOC, exact card lookup (with `backlinks`), or FTS5 search | `project?`, `query?`, `slug?`, `limit?`, `compact?` |
+| `brain_save` | Gate-checked upsert with duplicate hints & 2-way wikilinks | `project`, `slug`, `type`, `content`, `when_to_use`, `source_file?`, `supersedes?`, `related?` |
 | `brain_forget` | Archive card and record tracked tombstone | `project`, `slug`, `reason` |
 
 ### CLI Commands (9 Total)
@@ -199,14 +228,15 @@ src/
 ├── store.rs         # Vault store: OS lock, atomic writes, scoped git snapshot, brief/decay/supersede
 ├── main.rs          # 9-command CLI
 └── lib.rs           # Library crate exports
-tests/memcore.rs     # 22 behavior, concurrency, migration, ranking, and MCP tests
+tests/memcore.rs     # 24 behavior, wikilink, concurrency, migration, ranking, and MCP tests
 ```
 
 ### Verified Footprint
 
-- **Release binary:** `3.87 MB` (LTO, stripped, single native executable)
-- **CLI search cold-start:** `71.8 ms` (`memcore read --query <term> --compact --limit 3`, measured on a 51-card vault on Windows including process spawn)
-- **Tests:** `22/22` passing via `cargo test`
+- **Release binary:** `3.91 MB` (LTO, stripped, single native executable)
+- **CLI search cold-start:** `71.1 ms` (`memcore read --query "human-verified" --compact --limit 3`, Windows process spawn included)
+- **Full rebuild:** `132.3 ms` after wiping `.memcore/`
+- **Tests:** `24/24` passing via `cargo test`
 
 <div align="center">
 
