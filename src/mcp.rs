@@ -42,6 +42,16 @@ pub fn tools_json() -> J {
                             ("description", J::s("Max search results (default 8).")),
                         ]),
                     ),
+                    (
+                        "compact",
+                        J::obj(vec![
+                            ("type", J::s("boolean")),
+                            (
+                                "description",
+                                J::s("Return matching snippets instead of full card content during search."),
+                            ),
+                        ]),
+                    ),
                 ]),
             ),
         ]),
@@ -95,6 +105,10 @@ pub fn tools_json() -> J {
                                 "source_file",
                                 prop(Some("Optional source file path for SHA-256 staleness tracking.")),
                             ),
+                            (
+                                "supersedes",
+                                prop(Some("Optional existing slug (or 'project/slug') to archive when this card replaces it.")),
+                            ),
                         ]),
                     ),
                 ]),
@@ -140,6 +154,13 @@ fn json_int(args: &Value, key: &str, default: i64) -> i64 {
                 0
             }
         }
+        _ => default,
+    }
+}
+
+fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
+    match args.get(key) {
+        Some(Value::Bool(b)) => *b,
         _ => default,
     }
 }
@@ -221,11 +242,12 @@ pub fn handle_request(store: &BrainStore, msg: &Value) -> Option<J> {
             .cloned()
             .unwrap_or_else(|| Value::Object(Default::default()));
         let outcome: Result<J, String> = match name {
-            "brain_read" => store.read(
+            "brain_read" => store.read_opts(
                 arg_str(&args, "project").as_deref(),
                 arg_str(&args, "query").as_deref(),
                 arg_str(&args, "slug").as_deref(),
                 json_int(&args, "limit", 8),
+                arg_bool(&args, "compact", false),
             ),
             "brain_save" => {
                 let project = arg_str(&args, "project").unwrap_or_default();
@@ -234,7 +256,16 @@ pub fn handle_request(store: &BrainStore, msg: &Value) -> Option<J> {
                 let content = arg_str(&args, "content").unwrap_or_default();
                 let wtu = arg_str(&args, "when_to_use").unwrap_or_default();
                 let source = arg_str(&args, "source_file").unwrap_or_default();
-                store.save(&project, &slug, &ctype, &content, &wtu, &source)
+                let supersedes = arg_str(&args, "supersedes").unwrap_or_default();
+                store.save_with_supersede(
+                    &project,
+                    &slug,
+                    &ctype,
+                    &content,
+                    &wtu,
+                    &source,
+                    &supersedes,
+                )
             }
             "brain_forget" => {
                 let project = arg_str(&args, "project").unwrap_or_default();

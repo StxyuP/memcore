@@ -170,26 +170,41 @@ fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         "read" => {
-            let o = parse_opts(rest, &["project", "query", "slug", "limit"], &[])?;
+            let o = parse_opts(rest, &["project", "query", "slug", "limit"], &["compact"])?;
             let limit = o.int("limit", 8)?;
             let st = BrainStore::new(brain);
-            print_j(&st.read(o.get("project"), o.get("query"), o.get("slug"), limit)?);
+            print_j(&st.read_opts(
+                o.get("project"),
+                o.get("query"),
+                o.get("slug"),
+                limit,
+                o.has("compact"),
+            )?);
             Ok(0)
         }
         "save" => {
             let o = parse_opts(
                 rest,
-                &["project", "slug", "type", "when", "content", "source-file"],
+                &[
+                    "project",
+                    "slug",
+                    "type",
+                    "when",
+                    "content",
+                    "source-file",
+                    "supersedes",
+                ],
                 &[],
             )?;
             let st = BrainStore::new(brain);
-            print_j(&st.save(
+            print_j(&st.save_with_supersede(
                 &o.req("project")?,
                 &o.req("slug")?,
                 &o.req("type")?,
                 &o.req("content")?,
                 &o.req("when")?,
                 o.get("source-file").unwrap_or(""),
+                o.get("supersedes").unwrap_or(""),
             )?);
             Ok(0)
         }

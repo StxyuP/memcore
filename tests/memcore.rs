@@ -592,6 +592,113 @@ fn brief_is_compact_and_flags_stale_source() {
     assert!(!rendered.contains("other-fact"), "{rendered}");
 }
 
+#[test]
+/// Verify save_with_supersede archives the replaced card and surfaces similar_existing hints.
+fn save_supersedes_and_surfaces_similar_cards() {
+    let root = tmp_root("supersede");
+    let st = BrainStore::new(Some(root.clone()));
+    st.save(
+        "demo-app",
+        "api-transport-rest",
+        "decision",
+        "Use REST JSON endpoints for local client calls.",
+        "When designing demo-app transport",
+        "",
+    )
+    .unwrap();
+    let dup = st
+        .save(
+            "demo-app",
+            "api-transport-note",
+            "decision",
+            "Local client calls can use stdio transport instead.",
+            "When reviewing demo-app transport",
+            "",
+        )
+        .unwrap();
+    assert!(!jarr(&dup, "similar_existing").is_empty());
+
+    let rep = st
+        .save_with_supersede(
+            "demo-app",
+            "api-transport-rpc",
+            "decision",
+            "Standardize on stdio JSON-RPC for all local client calls.",
+            "When designing demo-app transport",
+            "",
+            "api-transport-rest",
+        )
+        .unwrap();
+    assert_eq!(
+        jstr(&rep, "superseded"),
+        "archive/superseded/demo-app__api-transport-rest.md"
+    );
+    assert!(root
+        .join("archive/superseded/demo-app__api-transport-rest.md")
+        .is_file());
+    assert!(!root.join("projects/demo-app/api-transport-rest.md").exists());
+}
+
+#[test]
+/// Verify compact search returns trimmed snippets without full content and index exposes lessons_count.
+fn compact_search_and_lessons_count() {
+    let st = BrainStore::new(Some(tmp_root("compact")));
+    let long_body = format!(
+        "{} NEEDLE_TOKEN {}",
+        "prefix ".repeat(40),
+        "suffix ".repeat(40)
+    );
+    st.save(
+        "demo-app",
+        "long-card",
+        "fact",
+        &long_body,
+        "When testing compact snippets",
+        "",
+    )
+    .unwrap();
+    st.save(
+        "lessons",
+        "shared-lesson",
+        "lesson",
+        "Always check lock behavior on Windows.",
+        "When touching file locks",
+        "",
+    )
+    .unwrap();
+
+    let hits = st
+        .read_opts(Some("demo-app"), Some("NEEDLE_TOKEN"), None, 8, true)
+        .unwrap();
+    assert!(jbool(&hits, "compact"));
+    let first = &jarr(&hits, "results")[0];
+    assert!(first.get("content").is_none());
+    let snip = jstr(first, "snippet");
+    assert!(snip.contains("NEEDLE_TOKEN"), "got: {snip}");
+    assert!(snip.chars().count() <= 184, "too long: {}", snip.chars().count());
+
+    let idx = st.read(Some("demo-app"), None, None, 8).unwrap();
+    assert_eq!(jint(&idx, "lessons_count"), 1);
+}
+
+#[test]
+/// Verify save emits warnings instead of staying silent when source_file does not exist.
+fn save_warns_on_missing_source_file() {
+    let st = BrainStore::new(Some(tmp_root("missingsrc")));
+    let out = st
+        .save(
+            "demo-app",
+            "ghost-src",
+            "fact",
+            "Card pointing at a source file that does not exist.",
+            "When testing missing source warning",
+            "C:\\does-not-exist\\missing.rs",
+        )
+        .unwrap();
+    let warns = jarr(&out, "warnings");
+    assert!(warns.iter().any(|w| w.as_str().unwrap_or("").contains("source_file does not exist")));
+}
+
 fn root_tmp(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("memcore-tests")

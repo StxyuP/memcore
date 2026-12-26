@@ -5,8 +5,8 @@ use crate::gate::{
     append_tombstone, normalize_project, normalize_slug, validate_admission,
 };
 use crate::index::{
-    get_meta, get_stats, has_any_recall, mtime_ns, rebuild_index, record_recall, search_cards,
-    sync_index,
+    find_similar_cards, get_meta, get_stats, has_any_recall, make_snippet, mtime_ns,
+    rebuild_index, record_recall, search_cards, sync_index,
 };
 use crate::json::J;
 use sha2::{Digest, Sha256};
@@ -659,6 +659,18 @@ impl BrainStore {
         slug: Option<&str>,
         limit: i64,
     ) -> Result<J, String> {
+        self.read_opts(project, query, slug, limit, false)
+    }
+
+    /// Read a card, search index (optionally compact snippets), or compact scope TOC.
+    pub fn read_opts(
+        &self,
+        project: Option<&str>,
+        query: Option<&str>,
+        slug: Option<&str>,
+        limit: i64,
+        compact: bool,
+    ) -> Result<J, String> {
         self.ensure_index()?;
         let proj: Option<String> = project
             .filter(|p| !p.is_empty())
@@ -739,12 +751,25 @@ impl BrainStore {
                         .unwrap_or("")
                         .to_string();
                     let stale = is_stale(&self.root, &source_file, &source_sha);
+                    if compact {
+                        let content = h
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let snippet = make_snippet(&content, q, 180);
+                        if let J::Obj(pairs) = h {
+                            pairs.retain(|(k, _)| k != "content" && k != "source_sha256");
+                        }
+                        h.push("snippet", J::s(snippet));
+                    }
                     h.push("stale", J::Bool(stale));
                 }
                 let count = hits.len() as i64;
                 return Ok(J::obj(vec![
                     ("mode", J::s("search")),
                     ("query", J::s(q)),
+                    ("compact", J::Bool(compact)),
                     ("count", J::Int(count)),
                     ("results", J::Arr(hits)),
                 ]));
@@ -777,6 +802,24 @@ impl BrainStore {
             }
         }
         available_projects.sort();
+        let lessons_count = fs::read_dir(self.root.join("lessons"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        let p = e.path();
+                        p.is_file()
+                            && p.extension()
+                                .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("md"))
+                                .unwrap_or(false)
+                            && !p
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .starts_with('_')
+                    })
+                    .count() as i64
+            })
+            .unwrap_or(0);
         Ok(J::obj(vec![
             ("mode", J::s("index")),
             (
@@ -787,6 +830,7 @@ impl BrainStore {
                 "available_projects",
                 J::Arr(available_projects.into_iter().map(J::Str).collect()),
             ),
+            ("lessons_count", J::Int(lessons_count)),
             ("index", J::s(sections.join("\n\n"))),
         ]))
     }
@@ -801,11 +845,48 @@ impl BrainStore {
         when_to_use: &str,
         source_file: &str,
     ) -> Result<J, String> {
+        self.save_with_supersede(project, slug, card_type, content, when_to_use, source_file, "")
+    }
+
+    /// Upsert a card, optionally archiving a superseded card and returning similar-card hints.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_with_supersede(
+        &self,
+        project: &str,
+        slug: &str,
+        card_type: &str,
+        content: &str,
+        when_to_use: &str,
+        source_file: &str,
+        supersedes: &str,
+    ) -> Result<J, String> {
         self.ensure_layout()?;
         let proj = normalize_project(Some(project));
         let norm_slug = normalize_slug(slug)?;
         let (ctype, body, wtu) =
             validate_admission(card_type, content, when_to_use, &self.tombstone_path())?;
+
+        // Parse optional supersedes target ("slug" in same project or "project/slug").
+        let sup_target: Option<(String, String, PathBuf)> = {
+            let raw = supersedes.trim();
+            if raw.is_empty() {
+                None
+            } else {
+                let (sup_proj, sup_slug_raw) = if let Some((p, s)) = raw.split_once('/') {
+                    (normalize_project(Some(p)), s)
+                } else {
+                    (proj.clone(), raw)
+                };
+                let sup_slug = normalize_slug(sup_slug_raw)?;
+                let sup_scope = self.scope_for(&sup_proj);
+                let sup_path = self.card_path(&sup_scope, &sup_slug);
+                if sup_proj == proj && sup_slug == norm_slug {
+                    None
+                } else {
+                    Some((sup_proj, sup_slug, sup_path))
+                }
+            }
+        };
 
         let scope = self.scope_for(&proj);
         let target = self.card_path(&scope, &norm_slug);
@@ -835,9 +916,10 @@ impl BrainStore {
             tags: Vec::new(),
             legacy_id: String::new(),
         };
+        let card_title = card.title();
         let rendered = render_card(&card);
 
-        let (action, rel_path, git_warn) = with_brain_lock(&self.root, 5.0, || {
+        let (action, rel_path, superseded_to, git_warn) = with_brain_lock(&self.root, 5.0, || {
             let action = if target.exists() { "updated" } else { "created" };
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -845,18 +927,42 @@ impl BrainStore {
             let tmp = target.with_extension("md.tmp");
             write_text_py(&tmp, &rendered).map_err(|e| e.to_string())?;
             move_overwrite(&tmp, &target)?;
-            self.sync_after_write()?;
+
             let rel = rel_posix(&self.root, &target);
-            let warn = self.git_snapshot(
-                std::slice::from_ref(&rel),
-                &format!("brain({}): {}", action, rel),
-            );
-            Ok((action.to_string(), rel, warn))
+            let mut snap_paths: Vec<String> = vec![rel.clone()];
+            let mut superseded_rel: Option<String> = None;
+            if let Some((sup_proj, sup_slug, sup_path)) = &sup_target {
+                if sup_path.is_file() {
+                    let archive_dest = self
+                        .root
+                        .join("archive")
+                        .join("superseded")
+                        .join(format!("{}__{}.md", sup_proj, sup_slug));
+                    let sup_src_rel = rel_posix(&self.root, sup_path);
+                    move_overwrite(sup_path, &archive_dest)?;
+                    let sup_dst_rel = rel_posix(&self.root, &archive_dest);
+                    snap_paths.push(sup_src_rel);
+                    snap_paths.push(sup_dst_rel.clone());
+                    superseded_rel = Some(sup_dst_rel);
+                }
+            }
+            self.sync_after_write()?;
+            let warn = self.git_snapshot(&snap_paths, &format!("brain({}): {}", action, rel));
+            Ok((action.to_string(), rel, superseded_rel, warn))
         })?;
 
+        let similar = find_similar_cards(&self.root, &proj, &norm_slug, &card_title, 3);
         let mut warnings: Vec<String> = Vec::new();
         if source_missing {
             warnings.push(format!("source_file does not exist: {}", source_trimmed));
+        }
+        if let Some((_, _, sup_path)) = &sup_target {
+            if superseded_to.is_none() {
+                warnings.push(format!(
+                    "supersedes target not found: {}",
+                    rel_posix(&self.root, sup_path)
+                ));
+            }
         }
         if let Some(w) = git_warn {
             warnings.push(w);
@@ -868,6 +974,12 @@ impl BrainStore {
             ("project", J::s(proj)),
             ("type", J::s(ctype)),
         ];
+        if let Some(sup_rel) = superseded_to {
+            out.push(("superseded", J::s(sup_rel)));
+        }
+        if !similar.is_empty() {
+            out.push(("similar_existing", J::Arr(similar)));
+        }
         if !warnings.is_empty() {
             out.push(("warnings", J::Arr(warnings.into_iter().map(J::Str).collect())));
         }
