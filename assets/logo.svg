@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="mc-tile">
+  <title id="mc-tile">MemCore App Icon</title>
+  <rect width="256" height="256" rx="56" fill="#0D1117"/>
+  <g fill="#F1F5F9">
+    <path d="M 36 53 H 78 L 120 125.75 V 201.75 L 78 129 V 204 H 36 Z"/>
+    <path d="M 220 53 H 178 L 136 125.75 V 201.75 L 178 129 V 204 H 220 Z"/>
+  </g>
+  <polygon points="128,46 150,68 128,90 106,68" fill="#22D3EE"/>
+</svg>

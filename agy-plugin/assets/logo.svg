@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="14" fill="#111827"/>
-  <path d="M22 18c-5.5 0-10 4.5-10 10 0 2.3.8 4.4 2.1 6.1A8.9 8.9 0 0 0 14 38c0 4.9 4 9 9 9h6V18h-7Zm20 0h-7v29h6c5 0 9-4.1 9-9 0-1.4-.3-2.7-.9-3.9A9.9 9.9 0 0 0 52 28c0-5.5-4.5-10-10-10Z" fill="#38bdf8" opacity="0.9"/>
-  <circle cx="24" cy="28" r="2.5" fill="#111827"/>
-  <circle cx="40" cy="28" r="2.5" fill="#111827"/>
-  <circle cx="24" cy="39" r="2.5" fill="#111827"/>
-  <circle cx="40" cy="39" r="2.5" fill="#111827"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="mc-tile">
+  <title id="mc-tile">MemCore App Icon</title>
+  <rect width="256" height="256" rx="56" fill="#0D1117"/>
+  <g fill="#F1F5F9">
+    <path d="M 36 53 H 78 L 120 125.75 V 201.75 L 78 129 V 204 H 36 Z"/>
+    <path d="M 220 53 H 178 L 136 125.75 V 201.75 L 178 129 V 204 H 220 Z"/>
+  </g>
+  <polygon points="128,46 150,68 128,90 106,68" fill="#22D3EE"/>
 </svg>
