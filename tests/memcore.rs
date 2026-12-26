@@ -699,6 +699,31 @@ fn save_warns_on_missing_source_file() {
     assert!(warns.iter().any(|w| w.as_str().unwrap_or("").contains("source_file does not exist")));
 }
 
+#[test]
+/// Verify brief_agy detects workspace basename from stdin JSON and emits AGY injectSteps.
+fn brief_agy_detects_project_and_formats_inject_steps() {
+    let st = BrainStore::new(Some(tmp_root("briefagy")));
+    st.save(
+        "demo-proj",
+        "native-hook",
+        "decision",
+        "Run brief directly from the native Rust binary.",
+        "When starting an AGY session",
+        "",
+    )
+    .unwrap();
+    let payload = r#"{"workspacePaths":["C:\\Users\\demo\\Workspace\\demo-proj"]}"#;
+    let out = st.brief_agy(None, 5, payload).unwrap();
+    let steps = jarr(&out, "injectSteps");
+    assert_eq!(steps.len(), 1);
+    let msg = jstr(jget(&steps[0], "systemMessage"), "systemMessage");
+    assert!(msg.contains("project=demo-proj"), "{msg}");
+    assert!(msg.contains("native-hook"), "{msg}");
+
+    let empty = st.brief_agy(Some("unknown-proj"), 5, "{}").unwrap();
+    assert_eq!(memcore::json::py_compact(&empty), "{}");
+}
+
 fn root_tmp(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("memcore-tests")

@@ -40,8 +40,8 @@ flowchart LR
 │   ├── <project-a>/       # Scoped decisions, conventions, and domain constraints
 │   └── <project-b>/
 ├── lessons/               # Cross-project gotchas and hard-won debugging insights
-├── archive/               # Retired cards (preserved in Git, excluded from recall)
-└── .memcore/              # Gitignored ephemeral cache (index.db, hidden TOCs, tombstones)
+├── archive/               # Retired/superseded cards + tracked tombstones.jsonl
+└── .memcore/              # Gitignored ephemeral cache (index.db, hidden TOCs)
 ```
 
 ### Source Layout

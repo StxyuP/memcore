@@ -1138,6 +1138,33 @@ impl BrainStore {
         ]))
     }
 
+    /// Format a SessionStart payload into Antigravity `injectSteps` JSON without a Python wrapper.
+    pub fn brief_agy(&self, project: Option<&str>, limit: i64, stdin_json: &str) -> Result<J, String> {
+        if std::env::var("MEMCORE_AGY_DISABLE")
+            .map(|v| v.trim() == "1")
+            .unwrap_or(false)
+        {
+            return Ok(J::obj(vec![]));
+        }
+        let detected = project
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| detect_agy_project(stdin_json));
+        let data = self.brief(detected.as_deref(), limit)?;
+        let text = format_brief_text(&data);
+        if text.is_empty() {
+            return Ok(J::obj(vec![]));
+        }
+        Ok(J::obj(vec![(
+            "injectSteps",
+            J::Arr(vec![J::obj(vec![(
+                "systemMessage",
+                J::obj(vec![("systemMessage", J::s(text))]),
+            )])]),
+        )]))
+    }
+
     pub fn graduate(&self, min_recalls: i64) -> Result<J, String> {
         self.ensure_index()?;
         let rows = get_stats(&self.root)?;
@@ -1278,4 +1305,96 @@ impl BrainStore {
         }
         Ok(J::obj(out))
     }
+}
+
+/// Extract a project folder basename from an AGY SessionStart JSON payload.
+fn detect_agy_project(stdin_json: &str) -> Option<String> {
+    let payload: serde_json::Value = serde_json::from_str(stdin_json.trim()).ok()?;
+    let mut cands: Vec<String> = Vec::new();
+    if let Some(ws) = payload.get("workspacePaths").and_then(|v| v.as_array()) {
+        for item in ws {
+            if let Some(s) = item.as_str() {
+                if !s.is_empty() {
+                    cands.push(s.to_string());
+                }
+            }
+        }
+    }
+    if let Some(cwd) = payload.get("cwd").and_then(|v| v.as_str()) {
+        if !cwd.is_empty() {
+            cands.push(cwd.to_string());
+        }
+    }
+    for raw in cands {
+        let name = Path::new(&raw)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .trim();
+        if !name.is_empty()
+            && !matches!(
+                name.to_lowercase().as_str(),
+                "scratch" | "home" | "workspace" | "gugmn"
+            )
+        {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// Render a compact plain-text brief from `brief()` JSON output for SessionStart hooks.
+fn format_brief_text(data: &J) -> String {
+    fn get_str<'a>(obj: &'a J, k: &str) -> &'a str {
+        obj.get(k).and_then(|v| v.as_str()).unwrap_or("")
+    }
+    let get_int = |obj: &J, k: &str| match obj.get(k) {
+        Some(J::Int(i)) => *i,
+        _ => 0,
+    };
+    let proj_cards = get_int(data, "project_cards");
+    if proj_cards == 0 {
+        return String::new();
+    }
+    let project = get_str(data, "project");
+    let total_cards = get_int(data, "total_active_cards");
+    let total_stale = get_int(data, "total_stale_count");
+    let stale_scope = get_str(data, "stale_scope");
+    let mut lines: Vec<String> = vec![format!(
+        "[MemCore] project={} ({} card(s) / {} total, {} stale global).",
+        project, proj_cards, total_cards, total_stale
+    )];
+    if let Some(J::Arr(cards)) = data.get("top_cards") {
+        for c in cards.iter().take(5) {
+            let slug = get_str(c, "slug");
+            let ctype = get_str(c, "type");
+            let title = get_str(c, "title");
+            let wtu = get_str(c, "when_to_use");
+            if wtu.is_empty() {
+                lines.push(format!("- `{}` [{}] {}", slug, ctype, title));
+            } else {
+                lines.push(format!("- `{}` [{}] {} — when: {}", slug, ctype, title, wtu));
+            }
+        }
+    }
+    if stale_scope == "project" {
+        if let Some(J::Arr(items)) = data.get("stale") {
+            let slugs: Vec<String> = items
+                .iter()
+                .take(4)
+                .map(|s| get_str(s, "slug"))
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("`{}`", s))
+                .collect();
+            if !slugs.is_empty() {
+                lines.push(format!(
+                    "- [STALE:project '{}'] {} — verify source before trusting.",
+                    project,
+                    slugs.join(", ")
+                ));
+            }
+        }
+    }
+    lines.push("Use `brain_read(project=..., query=..., slug=..., compact=true)` for details; `brain_save` only for verified durable facts/decisions/lessons/preferences.".to_string());
+    lines.join("\n")
 }

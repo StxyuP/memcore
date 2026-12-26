@@ -149,11 +149,28 @@ fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         "brief" => {
-            let o = parse_opts(rest, &["project", "limit"], &[])?;
+            let o = parse_opts(rest, &["project", "limit", "format"], &[])?;
             let limit = o.int("limit", 5)?;
+            let format = o.get("format").unwrap_or("json");
             let st = BrainStore::new(brain);
-            print_j(&st.brief(o.get("project"), limit)?);
-            Ok(0)
+            match format {
+                "json" => {
+                    print_j(&st.brief(o.get("project"), limit)?);
+                    Ok(0)
+                }
+                "agy" => {
+                    use std::io::Read;
+                    let mut stdin_buf = String::new();
+                    let _ = std::io::stdin().read_to_string(&mut stdin_buf);
+                    let out = st.brief_agy(o.get("project"), limit, &stdin_buf)?;
+                    println!("{}", memcore::json::py_compact(&out));
+                    Ok(0)
+                }
+                other => Err(format!(
+                    "argument --format: invalid choice: '{}' (choose from 'json', 'agy')",
+                    other
+                )),
+            }
         }
         "graduate" => {
             let o = parse_opts(rest, &["min-recalls"], &[])?;

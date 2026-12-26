@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python scripts/memcore_session_start.py",
+        "command": "bin/memcore.exe brief --limit 5 --format agy",
         "timeout": 10
       }
     ]

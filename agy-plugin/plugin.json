@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "memcore",
   "displayName": "MemCore",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Personal Brain in plain Markdown + Git with SQLite FTS5 trigram search, SHA-256 staleness detection, SessionStart project brief, and a 3-tool MCP surface (brain_read, brain_save, brain_forget).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
