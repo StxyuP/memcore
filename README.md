@@ -183,15 +183,9 @@ Environment overrides: `MEMCORE_BRAIN_DIR` (vault root), `MEMCORE_GIT` (git bina
 <a id="architecture"></a>
 ## Architecture
 
-```mermaid
-flowchart LR
-    You["You (Obsidian · IDE · Git)"] <-->|Edit directly| Vault["Brain Vault (.md + YAML)"]
-    Vault -.->|mtime+size diff, incremental| Index[".memcore/index.db (Disposable FTS5)"]
-    Index -->|Compact TOC & Snippets| MCP["MemCore MCP (3 Tools)"]
-    MCP <-->|brain_read · brain_save · brain_forget| Agents["AI Agents"]
-    MCP -->|OS lock + atomic write| Vault
-    MCP -->|Tracked veto hashes| Tomb["archive/tombstones.jsonl"]
-```
+<p align="center">
+  <img src="assets/architecture.svg" width="100%" alt="MemCore v4.3.1 Architecture: Obsidian and Git edit plain Markdown vault, disposable SQLite FTS5 trigram index, Rust engine with gate/lock/drift checks, and 3-tool stdio MCP for AI agents" />
+</p>
 
 ### Vault Layout
 
