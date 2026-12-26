@@ -95,7 +95,7 @@ MemCore deliberately ships **without** vector search, embedding models, or a bac
 If you need fuzzy semantic recall, automatic conversation extraction, or team-scale cloud sync, pick a vector/graph memory service (e.g., Mem0, Zep, or Graphiti) instead.
 
 <a id="features"></a>
-## Features People Actually Keep
+## What It Does
 
 - **Compact 3-Tool MCP Footprint** — Only `brain_read`, `brain_save`, and `brain_forget` hit your prompt budget. Read full cards by `slug`, load a compact scope TOC (with `lessons_count`), or search with `compact: true` to return trimmed ~180-character snippets instead of full bodies.
 - **Thai-Ready FTS5 Trigram Search** — Matches unspaced scripts like Thai out of the box with zero embedding weights. `bm25` explicitly weights `when_to_use` (`3.0`) above `title` (`1.5`), `content` (`1.0`), and `project` (`1.0`), with multi-term `AND` fallback for short queries under 3 characters.

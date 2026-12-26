@@ -50,14 +50,14 @@ jobs:
         run: |
           $bin = "target/${{ matrix.target }}/release/${{ matrix.bin }}"
           $out = "${{ matrix.archive }}"
-          Compress-Archive -Path $bin, README.md -DestinationPath $out -Force
+          Compress-Archive -Path $bin, README.md, LICENSE -DestinationPath $out -Force
           (Get-FileHash $out -Algorithm SHA256).Hash.ToLower() + "  $out" | Out-File "$out.sha256" -Encoding ascii
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" .
-          tar -czf "${{ matrix.archive }}" "${{ matrix.bin }}" README.md
+          tar -czf "${{ matrix.archive }}" "${{ matrix.bin }}" README.md LICENSE
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
           else
