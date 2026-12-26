@@ -1,0 +1,81 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - 'file.basename != "README"'
+
+formulas:
+  scope_badge: 'if(file.inFolder("core"), "Core", if(file.inFolder("lessons"), "Lesson", if(file.inFolder("archive/superseded"), "Superseded", if(file.inFolder("archive"), "Archived", "Active"))))'
+  has_source: 'if(source_file, "Tracked", "—")'
+  link_count: 'file.links.length'
+
+properties:
+  note.type:
+    displayName: "Type"
+  note.project:
+    displayName: "Project"
+  note.when_to_use:
+    displayName: "When To Use"
+  note.updated_at:
+    displayName: "Updated"
+  note.supersedes:
+    displayName: "Supersedes"
+  note.superseded_by:
+    displayName: "Superseded By"
+  note.related:
+    displayName: "Related"
+  formula.scope_badge:
+    displayName: "Scope"
+  formula.has_source:
+    displayName: "Source SHA"
+  formula.link_count:
+    displayName: "Links"
+
+views:
+  - type: table
+    name: "Active Brain"
+    filters:
+      not:
+        - 'file.inFolder("archive")'
+    sort:
+      - property: updated_at
+        direction: DESC
+      - property: file.name
+        direction: ASC
+    order:
+      - file.name
+      - formula.scope_badge
+      - type
+      - project
+      - when_to_use
+      - formula.has_source
+      - formula.link_count
+      - updated_at
+
+  - type: table
+    name: "Superseded Lineage"
+    filters:
+      and:
+        - 'file.inFolder("archive/superseded")'
+    sort:
+      - property: updated_at
+        direction: DESC
+    order:
+      - file.name
+      - project
+      - superseded_by
+      - updated_at
+
+  - type: cards
+    name: "Cards Gallery"
+    filters:
+      not:
+        - 'file.inFolder("archive")'
+    sort:
+      - property: project
+        direction: ASC
+    order:
+      - file.name
+      - type
+      - project
+      - when_to_use
+      - related

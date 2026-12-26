@@ -1,0 +1,11 @@
+{
+  "file-explorer": true,
+  "global-search": true,
+  "switcher": true,
+  "graph": true,
+  "backlink": true,
+  "outline": true,
+  "properties": true,
+  "bases": true,
+  "file-recovery": false
+}
