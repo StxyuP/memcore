@@ -85,6 +85,15 @@ Most AI memory systems bury what your agent knows inside opaque databases that s
 | **Destructive-prune safety** | `decay` refuses to run on empty recall telemetry unless `--force` | Silent wipe if stats reset |
 | **Runtime footprint** | Single `3.91 MB` Rust binary (zero daemon) | Python/Node server + vector DB process |
 
+### Intentional Trade-Offs (Why No Vector / Embedding)
+
+MemCore deliberately ships **without** vector search, embedding models, or a background server:
+
+- **What you gain:** One `3.91 MB` binary, zero GPU/RAM overhead, zero API cost, predictable results you can debug in seconds, full Thai + English support via SQLite FTS5 `trigram`, and plain Markdown you can edit in Obsidian or `git diff`.
+- **What you give up:** Lexical matching will miss pure synonym queries (for example, saving `"PASETO"` and searching `"login"`), the AI decides when to call `brain_save` rather than auto-extracting every chat message, and MemCore is built for solo local-first vaults (not multi-user cloud teams).
+
+If you need fuzzy semantic recall, automatic conversation extraction, or team-scale cloud sync, pick a vector/graph memory service (e.g., Mem0, Zep, or Graphiti) instead.
+
 <a id="features"></a>
 ## Features People Actually Keep
 
@@ -100,13 +109,17 @@ Most AI memory systems bury what your agent knows inside opaque databases that s
 <a id="quick-start"></a>
 ## Quick Start
 
-### Build & Install
+### Option A: Download Prebuilt Binary (No Rust Required)
+
+Grab the latest release from **[GitHub Releases](https://github.com/StxyuP/memcore/releases/latest)** (`memcore-v4.3.1-windows-x86_64.zip`, or Linux/macOS builds as published by the release workflow), extract `memcore.exe` / `memcore` onto your `PATH`, and run `memcore rebuild`.
+
+### Option B: Build from Source
 
 ```powershell
 git clone https://github.com/StxyuP/memcore.git && cd memcore && cargo install --path . && cargo test --release
 ```
 
-Requires only a Rust toolchain. `cargo install --path .` installs `memcore.exe` (or `memcore`) onto `~/.cargo/bin`.
+Requires a Rust toolchain. `cargo install --path .` installs `memcore.exe` (or `memcore`) onto `~/.cargo/bin`.
 
 ### Wire into Any MCP Client
 
