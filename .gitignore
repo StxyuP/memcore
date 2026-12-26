@@ -1,1 +1,4 @@
 /target/
+/agy-plugin/bin/*.exe
+__pycache__/
+*.py[cod]

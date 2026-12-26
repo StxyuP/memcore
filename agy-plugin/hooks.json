@@ -1,0 +1,11 @@
+{
+  "memcore-session-brief": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python scripts/memcore_session_start.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

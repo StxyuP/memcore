@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "memcore": {
+      "command": "memcore",
+      "args": ["mcp"]
+    }
+  }
+}

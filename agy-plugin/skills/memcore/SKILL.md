@@ -1,0 +1,46 @@
+---
+name: memcore
+description: >-
+  MemCore Personal Brain: Markdown+Git source of truth (~/.memcore/brain) with
+  ephemeral SQLite FTS5 trigram cache and 3-tool MCP surface (brain_read, brain_save, brain_forget).
+  Use for durable cross-session facts, decisions, lessons, and preferences.
+license: MIT
+metadata:
+  version: "4.1.0"
+---
+
+# MemCore — Personal Brain
+
+Markdown files in `~/.memcore/brain` (linked into Obsidian at `C:\Users\gugmn\Workspace\brain`) are the canonical source of truth. Everything under `.memcore/` (`index.db`, `indexes/`) is ephemeral and auto-rebuilds transparently whenever files change in Obsidian or Git.
+
+## Runtime MCP Tools (3 Tools)
+
+- `brain_read(project?, query?, slug?)`
+  - No `query`/`slug`: loads compact index for `core` + `project`.
+  - With `slug`: reads a specific card and checks `source_file` SHA-256 staleness.
+  - With `query`: searches Thai/English content via FTS5 `trigram`.
+- `brain_save(project, slug, type, content, when_to_use, source_file?)`
+  - Upserts by `project + slug` (overwrites existing file; Git tracks history).
+  - Enforces admission gate: rejects worklogs/commit summaries, requires `when_to_use`, respects tombstone vetoes.
+- `brain_forget(project, slug, reason)`
+  - Archives the card out of active recall and records a tombstone hash.
+
+## Admission Invariants
+
+- **Never store worklogs or commit summaries:** Round-by-round progress belongs in `git log`, not in the Brain.
+- **Always specify `when_to_use`:** If you cannot state when a memory should trigger, do not save it.
+- **Upsert by stable slug:** Update the existing card when ground truth changes instead of stacking duplicates.
+- **Ground-truth only:** Save only verified `decision`, `lesson`, `preference`, `fact`, or `rule` cards.
+
+## Maintenance CLI
+
+- `memcore brief --project <name> [--limit 5]` — Compact SessionStart brief (used automatically by the AGY plugin hook).
+- `memcore rebuild` — Rebuild ephemeral `.memcore/index.db` and hidden indexes.
+- `memcore doctor` — Audit stale `source_file` links, missing triggers, and zero-recall cards.
+- `memcore decay --days 60 [--dry-run]` — Archive cold zero-recall project/lesson cards older than N days (never touches `core/`).
+- `memcore graduate --min-recalls 20` — Surface high-recall project cards ready for `core/` or Skills.
+- `memcore mcp` — Run the 3-tool stdio MCP server (wired automatically by the AGY plugin).
+
+## Engine
+
+Single Rust binary installed at `~/.cargo/bin/memcore.exe` (source `C:\Users\gugmn\.memcore\repo`, rebuild with `cargo install --path .`). No Python runtime for the engine; writes use an OS advisory lock plus temp-file rename and auto-commit a git snapshot when the vault has `.git`.
