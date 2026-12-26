@@ -269,11 +269,11 @@ fn decay_archives_old_zero_recall_and_protects_core() {
         fs::write(&p, text.replace("updated_at: \"2026-", "updated_at: \"2020-")).unwrap();
     }
 
-    let dry = st.decay(60, true).unwrap();
+    let dry = st.decay(60, true, false).unwrap();
     assert_eq!(jint(&dry, "count"), 1);
     assert_eq!(jstr(&jarr(&dry, "cards")[0], "slug"), "old-unused");
 
-    let real = st.decay(60, false).unwrap();
+    let real = st.decay(60, false, true).unwrap();
     assert_eq!(jint(&real, "count"), 1);
     assert!(root
         .join("archive")
@@ -281,6 +281,97 @@ fn decay_archives_old_zero_recall_and_protects_core() {
         .join("demo-app__old-unused.md")
         .is_file());
     assert!(root.join("core").join("standing-core-rule.md").is_file());
+}
+
+#[test]
+/// Verify decay refuses destructive runs when recall telemetry is empty, unless force=true.
+fn decay_refuses_without_recall_telemetry() {
+    let root = tmp_root("decayguard");
+    let st = BrainStore::new(Some(root.clone()));
+    st.save(
+        "demo-app",
+        "cold-card",
+        "fact",
+        "Card stored before index.db wipe.",
+        "When testing decay safety",
+        "",
+    )
+    .unwrap();
+    let p = root.join("projects/demo-app/cold-card.md");
+    let text = fs::read_to_string(&p).unwrap();
+    fs::write(&p, text.replace("updated_at: \"2026-", "updated_at: \"2020-")).unwrap();
+    let err = st.decay(60, false, false).unwrap_err();
+    assert!(err.contains("decay refused"), "got: {err}");
+    assert!(p.is_file());
+}
+
+#[test]
+/// Verify legacy .memcore/tombstones.jsonl migrates to tracked archive/tombstones.jsonl.
+fn tombstones_migrate_out_of_ephemeral_dir() {
+    let root = tmp_root("tombmigrate");
+    let legacy = root.join(".memcore").join("tombstones.jsonl");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    let body = "Claim that must stay vetoed after rebuilding index.";
+    let h = claim_hash(body);
+    fs::write(
+        &legacy,
+        format!(
+            "{{\"claim_hash\": \"{}\", \"slug\": \"old\", \"reason\": \"test\", \"forgotten_at\": \"2026-01-01T00:00:00+00:00\"}}\n",
+            h
+        ),
+    )
+    .unwrap();
+    let st = BrainStore::new(Some(root.clone()));
+    st.ensure_layout().unwrap();
+    assert!(!legacy.exists());
+    assert!(root.join("archive").join("tombstones.jsonl").is_file());
+    fs::remove_dir_all(root.join(".memcore")).unwrap();
+    let err = st
+        .save("core", "reborn", "rule", body, "When checking veto survival", "")
+        .unwrap_err();
+    assert!(err.contains("tombstone veto"), "got: {err}");
+}
+
+#[test]
+/// Verify bm25 weights prioritize when_to_use matches and mixed short/long queries succeed.
+fn search_ranks_when_to_use_and_handles_short_terms() {
+    let root = tmp_root("searchrank");
+    let st = BrainStore::new(Some(root));
+    st.save(
+        "demo",
+        "body-only",
+        "fact",
+        "alpha beta gamma delta guide for general notes and v5 flag",
+        "Unrelated trigger for general lookup",
+        "",
+    )
+    .unwrap();
+    st.save(
+        "demo",
+        "wtu-match",
+        "lesson",
+        "Check config precedence before changing defaults.",
+        "When debugging alpha settings in demo",
+        "",
+    )
+    .unwrap();
+    let hits = st.read(Some("demo"), Some("alpha"), None, 8).unwrap();
+    let results = jarr(&hits, "results");
+    assert_eq!(jstr(&results[0], "slug"), "wtu-match");
+
+    let mixed = st.read(Some("demo"), Some("alpha v5"), None, 8).unwrap();
+    assert_eq!(jint(&mixed, "count"), 1);
+    assert_eq!(jstr(&jarr(&mixed, "results")[0], "slug"), "body-only");
+}
+
+#[test]
+/// Verify YAML folded and literal blocks plus doubled single quotes parse cleanly.
+fn frontmatter_parses_yaml_block_scalars_and_single_quotes() {
+    let raw = "---\nslug: 'o''reilly-note'\ntype: \"lesson\"\nproject: \"core\"\nwhen_to_use: >-\n  When editing\n  Obsidian frontmatter\nsource_file: \"\"\nsource_sha256: \"\"\nupdated_at: \"2026-12-26\"\ntags: [core, lesson]\n---\n\nBody line here.\n";
+    let card = parse_card(raw, "fallback", "core");
+    assert_eq!(card.slug, "o'reilly-note");
+    assert_eq!(card.when_to_use, "When editing Obsidian frontmatter");
+    assert_eq!(card.tags, vec!["core", "lesson"]);
 }
 
 #[test]

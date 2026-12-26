@@ -552,6 +552,137 @@ fn row_to_j(row: &rusqlite::Row, with_rank: bool) -> rusqlite::Result<J> {
     Ok(J::Obj(pairs))
 }
 
+/// Verify whether `index.db` has any recorded recall telemetry at all.
+pub fn has_any_recall(root: &Path) -> bool {
+    let db_path = root.join(".memcore").join("index.db");
+    if !db_path.exists() {
+        return false;
+    }
+    let Ok(con) = connect(&db_path) else {
+        return false;
+    };
+    con.query_row(
+        "SELECT EXISTS(SELECT 1 FROM card_stats WHERE recall_count > 0 OR last_recalled != '')",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
+/// Build a compact excerpt centered around the first query term match.
+pub fn make_snippet(text: &str, query: &str, max_chars: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = flat.chars().collect();
+    if chars.len() <= max_chars {
+        return flat;
+    }
+    let lower_flat = flat.to_lowercase();
+    let match_byte = query
+        .split_whitespace()
+        .find_map(|term| {
+            let t = term.to_lowercase();
+            if t.is_empty() {
+                None
+            } else {
+                lower_flat.find(&t)
+            }
+        })
+        .unwrap_or(0);
+    let match_char = lower_flat[..match_byte].chars().count();
+    let half = max_chars / 2;
+    let start = match_char.saturating_sub(half);
+    let end = (start + max_chars).min(chars.len());
+    let start = end.saturating_sub(max_chars);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Find existing cards in the same project/scope that share distinctive query terms.
+pub fn find_similar_cards(
+    root: &Path,
+    project: &str,
+    slug: &str,
+    title: &str,
+    limit: usize,
+) -> Vec<J> {
+    let db_path = root.join(".memcore").join("index.db");
+    if !db_path.exists() {
+        return Vec::new();
+    }
+    let Ok(con) = connect(&db_path) else {
+        return Vec::new();
+    };
+    let stop: HashSet<&str> = [
+        "the", "and", "for", "with", "when", "that", "this", "from", "into", "not", "are", "use",
+        "was", "has", "have", "will", "all", "can", "but", "only", "new", "old", "via", "per",
+    ]
+    .into_iter()
+    .collect();
+    let mut seen_terms: HashSet<String> = HashSet::new();
+    let mut terms: Vec<String> = Vec::new();
+    let combined = format!("{} {}", slug.replace('-', " "), title);
+    for raw in combined.split(|c: char| !c.is_alphanumeric() && c != '\u{0e00}' && !(('\u{0e01}'..='\u{0e5b}').contains(&c))) {
+        let t = raw.trim().to_lowercase();
+        if t.chars().count() < 3 || stop.contains(t.as_str()) {
+            continue;
+        }
+        if seen_terms.insert(t.clone()) {
+            terms.push(t);
+            if terms.len() >= 6 {
+                break;
+            }
+        }
+    }
+    if terms.len() < 2 {
+        return Vec::new();
+    }
+    // Use OR in FTS5 so partially overlapping cards surface, then rank by bm25.
+    let fts_expr = terms
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let sql = "SELECT c.slug, c.project, c.title, c.rel_path,
+                      bm25(cards_fts, 0.0, 1.5, 3.0, 1.0, 1.0) AS rank
+               FROM cards_fts
+               JOIN cards c ON c.rel_path = cards_fts.rel_path
+               WHERE cards_fts MATCH ? AND c.project = ? AND c.slug != ?
+               ORDER BY rank ASC LIMIT ?";
+    let mut stmt = match con.prepare(sql) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match stmt.query_map(
+        params![fts_expr, project, slug, limit as i64],
+        |r| {
+            let s: String = r.get(0)?;
+            let p: String = r.get(1)?;
+            let t: String = r.get(2)?;
+            let rp: String = r.get(3)?;
+            let rank: f64 = r.get(4)?;
+            Ok(J::obj(vec![
+                ("slug", J::s(s)),
+                ("project", J::s(p)),
+                ("title", J::s(t)),
+                ("rel_path", J::s(rp)),
+                ("rank", J::Float(rank)),
+            ]))
+        },
+    ) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    rows.flatten().collect()
+}
+
 pub fn search_cards(
     root: &Path,
     query: &str,
@@ -569,12 +700,15 @@ pub fn search_cards(
     let con = connect(&db_path)?;
     let mut rows: Vec<J> = Vec::new();
 
-    let terms: Vec<&str> = q
-        .split_whitespace()
+    let all_terms: Vec<&str> = q.split_whitespace().collect();
+    let fts_terms: Vec<&str> = all_terms
+        .iter()
+        .copied()
         .filter(|t| t.chars().count() >= 3)
         .collect();
-    if !terms.is_empty() {
-        let fts_expr = terms
+    // Run FTS5 only when every term fits trigram indexing; mixed short terms use LIKE.
+    if !fts_terms.is_empty() && fts_terms.len() == all_terms.len() {
+        let fts_expr = fts_terms
             .iter()
             .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
             .collect::<Vec<_>>()
@@ -583,7 +717,7 @@ pub fn search_cards(
             "SELECT c.rel_path, c.slug, c.scope, c.project, c.type, c.title,
                     c.when_to_use, c.content, c.source_file, c.source_sha256,
                     COALESCE(s.recall_count, 0) AS recall_count,
-                    bm25(cards_fts, 1.5, 3.0, 1.0, 1.0) AS rank
+                    bm25(cards_fts, 0.0, 1.5, 3.0, 1.0, 1.0) AS rank
              FROM cards_fts
              JOIN cards c ON c.rel_path = cards_fts.rel_path
              LEFT JOIN card_stats s ON s.rel_path = c.rel_path
@@ -606,20 +740,26 @@ pub fn search_cards(
     }
 
     if rows.is_empty() {
-        let like = format!("%{}%", q);
         let mut sql = String::from(
             "SELECT c.rel_path, c.slug, c.scope, c.project, c.type, c.title,
                     c.when_to_use, c.content, c.source_file, c.source_sha256,
                     COALESCE(s.recall_count, 0) AS recall_count
              FROM cards c
              LEFT JOIN card_stats s ON s.rel_path = c.rel_path
-             WHERE (c.title LIKE ? OR c.when_to_use LIKE ? OR c.content LIKE ?)",
+             WHERE ",
         );
-        let mut params_v: Vec<SqlValue> = vec![
-            SqlValue::Text(like.clone()),
-            SqlValue::Text(like.clone()),
-            SqlValue::Text(like),
-        ];
+        let mut params_v: Vec<SqlValue> = Vec::new();
+        let clauses: Vec<&str> = all_terms
+            .iter()
+            .map(|t| {
+                let like = format!("%{}%", t);
+                params_v.push(SqlValue::Text(like.clone()));
+                params_v.push(SqlValue::Text(like.clone()));
+                params_v.push(SqlValue::Text(like));
+                "(c.title LIKE ? OR c.when_to_use LIKE ? OR c.content LIKE ?)"
+            })
+            .collect();
+        sql.push_str(&clauses.join(" AND "));
         if let Some(proj) = project {
             sql.push_str(" AND (c.project = ? OR c.scope = 'core')");
             params_v.push(SqlValue::Text(proj.to_string()));

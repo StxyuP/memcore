@@ -34,6 +34,7 @@ fn yaml_str(val: &str) -> String {
     serde_json::to_string(val).unwrap_or_else(|_| "\"\"".to_string())
 }
 
+/// Read a card's YAML frontmatter and body; handles folded/literal scalars and doubled single quotes.
 fn parse_scalar(raw: &str) -> String {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -49,7 +50,7 @@ fn parse_scalar(raw: &str) -> String {
             }
             return raw[1..raw.len() - 1].to_string();
         }
-        return raw[1..raw.len() - 1].to_string();
+        return raw[1..raw.len() - 1].replace("''", "'");
     }
     raw.to_string()
 }
@@ -70,6 +71,7 @@ fn parse_list(raw: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// Render a card to Markdown with YAML frontmatter.
 pub fn render_card(card: &Card) -> String {
     let tags: Vec<String> = if !card.tags.is_empty() {
         card.tags.clone()
@@ -125,8 +127,29 @@ pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
         let whole = caps.get(0).unwrap();
         body = &text[whole.end()..];
         let mut in_tags = false;
+        let mut block_key: Option<(String, bool)> = None;
+        let mut block_lines: Vec<String> = Vec::new();
+        let flush_block = |meta: &mut Vec<(String, String)>, bk: &mut Option<(String, bool)>, bl: &mut Vec<String>| {
+            if let Some((k, folded)) = bk.take() {
+                let sep = if folded { " " } else { "\n" };
+                let val = bl.join(sep).trim().to_string();
+                bl.clear();
+                if let Some(slot) = meta.iter_mut().find(|(ek, _)| ek == &k) {
+                    slot.1 = val;
+                } else {
+                    meta.push((k, val));
+                }
+            }
+        };
         for raw_line in fm_block.split('\n') {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            if block_key.is_some() {
+                if line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty() {
+                    block_lines.push(line.trim().to_string());
+                    continue;
+                }
+                flush_block(&mut meta, &mut block_key, &mut block_lines);
+            }
             if in_tags {
                 let stripped = line.trim();
                 if let Some(rest) = stripped.strip_prefix("- ") {
@@ -146,6 +169,8 @@ pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
                 } else {
                     in_tags = true;
                 }
+            } else if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+                block_key = Some((key.to_string(), val.starts_with('>')));
             } else {
                 let scalar = parse_scalar(val);
                 if let Some(slot) = meta.iter_mut().find(|(k, _)| k == key) {
@@ -155,6 +180,7 @@ pub fn parse_card(text: &str, slug: &str, scope: &str) -> Card {
                 }
             }
         }
+        flush_block(&mut meta, &mut block_key, &mut block_lines);
     }
 
     let get = |k: &str| -> String {

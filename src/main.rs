@@ -163,10 +163,10 @@ fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         "decay" => {
-            let o = parse_opts(rest, &["days"], &["dry-run"])?;
+            let o = parse_opts(rest, &["days"], &["dry-run", "force"])?;
             let days = o.int("days", 60)?;
             let st = BrainStore::new(brain);
-            print_j(&st.decay(days, o.has("dry-run"))?);
+            print_j(&st.decay(days, o.has("dry-run"), o.has("force"))?);
             Ok(0)
         }
         "read" => {

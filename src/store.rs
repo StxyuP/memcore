@@ -5,7 +5,8 @@ use crate::gate::{
     append_tombstone, normalize_project, normalize_slug, validate_admission,
 };
 use crate::index::{
-    get_meta, get_stats, mtime_ns, rebuild_index, record_recall, search_cards, sync_index,
+    get_meta, get_stats, has_any_recall, mtime_ns, rebuild_index, record_recall, search_cards,
+    sync_index,
 };
 use crate::json::J;
 use sha2::{Digest, Sha256};
@@ -418,7 +419,50 @@ impl BrainStore {
     }
 
     fn tombstone_path(&self) -> PathBuf {
+        self.root.join("archive").join("tombstones.jsonl")
+    }
+
+    fn legacy_tombstone_path(&self) -> PathBuf {
         self.meta_dir().join("tombstones.jsonl")
+    }
+
+    /// Move legacy `.memcore/tombstones.jsonl` into tracked `archive/tombstones.jsonl`.
+    fn migrate_tombstones(&self) {
+        let legacy = self.legacy_tombstone_path();
+        if !legacy.is_file() {
+            return;
+        }
+        let target = self.tombstone_path();
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if !target.exists() {
+            let _ = move_overwrite(&legacy, &target);
+            return;
+        }
+        // Merge unique JSONL lines when both files exist.
+        let mut seen: HashSet<String> = fs::read_to_string(&target)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let mut merged = fs::read_to_string(&target).unwrap_or_default();
+        if !merged.is_empty() && !merged.ends_with('\n') {
+            merged.push('\n');
+        }
+        if let Ok(old) = fs::read_to_string(&legacy) {
+            for line in old.lines() {
+                let t = line.trim();
+                if !t.is_empty() && seen.insert(t.to_string()) {
+                    merged.push_str(t);
+                    merged.push('\n');
+                }
+            }
+        }
+        if write_text_py(&target, &merged).is_ok() {
+            let _ = fs::remove_file(&legacy);
+        }
     }
 
     fn indexes_dir(&self) -> PathBuf {
@@ -433,19 +477,33 @@ impl BrainStore {
         if !gi.exists() {
             write_text_py(&gi, ".memcore/\n").map_err(|e| e.to_string())?;
         }
+        self.migrate_tombstones();
         Ok(())
     }
 
-    fn git_snapshot(&self, message: &str) {
+    /// Stage only the paths touched by MemCore and commit them if the vault is a git repo.
+    fn git_snapshot(&self, paths: &[String], message: &str) -> Option<String> {
         if !self.root.join(".git").exists() {
-            return;
+            return None;
         }
-        let Some(git) = find_git() else {
-            return;
-        };
+        let git = find_git()?;
         let root_s = self.root.to_string_lossy().to_string();
-        let _ = run_with_timeout(&git, &["-C", &root_s, "add", "-A"], 5);
-        let _ = run_with_timeout(&git, &["-C", &root_s, "commit", "-m", message], 5);
+        if !paths.is_empty() {
+            let mut add_args: Vec<&str> = vec!["-C", &root_s, "add", "-A", "--"];
+            for p in paths {
+                add_args.push(p.as_str());
+            }
+            if !matches!(run_with_timeout(&git, &add_args, 5), Ok(true)) {
+                return Some("git add failed for snapshot paths".to_string());
+            }
+        }
+        if !matches!(
+            run_with_timeout(&git, &["-C", &root_s, "commit", "-m", message], 5),
+            Ok(true)
+        ) {
+            return Some("git commit failed or had nothing to commit".to_string());
+        }
+        None
     }
 
     fn scope_for(&self, project: &str) -> String {
@@ -751,12 +809,15 @@ impl BrainStore {
 
         let scope = self.scope_for(&proj);
         let target = self.card_path(&scope, &norm_slug);
-        let mut sha = if !source_file.is_empty() {
-            file_sha256_cached(&self.root, source_file)
+        let source_trimmed = source_file.trim();
+        let mut source_missing = false;
+        let mut sha = if !source_trimmed.is_empty() {
+            file_sha256_cached(&self.root, source_trimmed)
         } else {
             String::new()
         };
         if sha == "MISSING" {
+            source_missing = true;
             sha = String::new();
         }
         let today = today_utc();
@@ -768,7 +829,7 @@ impl BrainStore {
             project: proj.clone(),
             when_to_use: wtu,
             content: body,
-            source_file: source_file.trim().to_string(),
+            source_file: source_trimmed.to_string(),
             source_sha256: sha,
             updated_at: today,
             tags: Vec::new(),
@@ -776,27 +837,41 @@ impl BrainStore {
         };
         let rendered = render_card(&card);
 
-        let (action, rel_path) = with_brain_lock(&self.root, 5.0, || {
+        let (action, rel_path, git_warn) = with_brain_lock(&self.root, 5.0, || {
             let action = if target.exists() { "updated" } else { "created" };
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             let tmp = target.with_extension("md.tmp");
             write_text_py(&tmp, &rendered).map_err(|e| e.to_string())?;
-            fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+            move_overwrite(&tmp, &target)?;
             self.sync_after_write()?;
             let rel = rel_posix(&self.root, &target);
-            self.git_snapshot(&format!("brain({}): {}", action, rel));
-            Ok((action.to_string(), rel))
+            let warn = self.git_snapshot(
+                std::slice::from_ref(&rel),
+                &format!("brain({}): {}", action, rel),
+            );
+            Ok((action.to_string(), rel, warn))
         })?;
 
-        Ok(J::obj(vec![
+        let mut warnings: Vec<String> = Vec::new();
+        if source_missing {
+            warnings.push(format!("source_file does not exist: {}", source_trimmed));
+        }
+        if let Some(w) = git_warn {
+            warnings.push(w);
+        }
+        let mut out = vec![
             ("action", J::s(action)),
             ("rel_path", J::s(rel_path)),
             ("slug", J::s(norm_slug)),
             ("project", J::s(proj)),
             ("type", J::s(ctype)),
-        ]))
+        ];
+        if !warnings.is_empty() {
+            out.push(("warnings", J::Arr(warnings.into_iter().map(J::Str).collect())));
+        }
+        Ok(J::obj(out))
     }
 
     pub fn forget(&self, project: &str, slug: &str, reason: &str) -> Result<J, String> {
@@ -817,22 +892,29 @@ impl BrainStore {
             .join("archive")
             .join(format!("{}__{}.md", proj, norm_slug));
 
-        let (archived_to, tombstone_hash) = with_brain_lock(&self.root, 5.0, || {
+        let (archived_to, tombstone_hash, git_warn) = with_brain_lock(&self.root, 5.0, || {
             move_overwrite(&target, &archive_dest)?;
             let h = append_tombstone(&self.tombstone_path(), &card.content, &norm_slug, reason, &now)?;
             self.sync_after_write()?;
-            self.git_snapshot(&format!("brain(forget): {}/{}.md", scope, norm_slug));
-            Ok((
-                rel_posix(&self.root, &archive_dest),
-                h,
-            ))
+            let rel_src = rel_posix(&self.root, &target);
+            let rel_dst = rel_posix(&self.root, &archive_dest);
+            let rel_tb = rel_posix(&self.root, &self.tombstone_path());
+            let warn = self.git_snapshot(
+                &[rel_src, rel_dst.clone(), rel_tb],
+                &format!("brain(forget): {}/{}.md", scope, norm_slug),
+            );
+            Ok((rel_dst, h, warn))
         })?;
 
-        Ok(J::obj(vec![
+        let mut out = vec![
             ("action", J::s("forgotten")),
             ("archived_to", J::s(archived_to)),
             ("tombstone_hash", J::s(tombstone_hash)),
-        ]))
+        ];
+        if let Some(w) = git_warn {
+            out.push(("warnings", J::Arr(vec![J::Str(w)])));
+        }
+        Ok(J::obj(out))
     }
 
     /// Audit stale source links, missing triggers, and zero-recall cards across the brain.
@@ -962,10 +1044,18 @@ impl BrainStore {
         Ok(J::Arr(out))
     }
 
-    pub fn decay(&self, days: i64, dry_run: bool) -> Result<J, String> {
+    /// Archive cold zero-recall cards outside `core/`; refuses destructive runs without recall telemetry unless `force` is set.
+    pub fn decay(&self, days: i64, dry_run: bool, force: bool) -> Result<J, String> {
         self.ensure_index()?;
         if days < 0 {
             return Err("days must be >= 0".to_string());
+        }
+        let has_telemetry = has_any_recall(&self.root);
+        if !dry_run && !force && !has_telemetry {
+            return Err(
+                "decay refused: index.db has zero recorded recall telemetry (may have been rebuilt); pass --force to override"
+                    .to_string(),
+            );
         }
         let cutoff = now_epoch_secs() - days * 86400;
         let mut candidates: Vec<(String, String, String, String)> = Vec::new();
@@ -1015,8 +1105,9 @@ impl BrainStore {
             ]));
         }
 
-        let moved = with_brain_lock(&self.root, 5.0, || {
+        let (moved, git_warn) = with_brain_lock(&self.root, 5.0, || {
             let mut moved: Vec<(String, String, String, String, String)> = Vec::new();
+            let mut snap_paths: Vec<String> = Vec::new();
             for item in &candidates {
                 let src = self.root.join(&item.0);
                 if !src.is_file() {
@@ -1028,25 +1119,30 @@ impl BrainStore {
                     .join("decayed")
                     .join(format!("{}__{}.md", item.1, item.2));
                 move_overwrite(&src, &dest)?;
+                let dest_rel = rel_posix(&self.root, &dest);
+                snap_paths.push(item.0.clone());
+                snap_paths.push(dest_rel.clone());
                 moved.push((
                     item.0.clone(),
                     item.1.clone(),
                     item.2.clone(),
                     item.3.clone(),
-                    rel_posix(&self.root, &dest),
+                    dest_rel,
                 ));
             }
             self.sync_after_write()?;
-            if !moved.is_empty() {
-                self.git_snapshot(&format!(
-                    "brain(decay): archived {} cold card(s)",
-                    moved.len()
-                ));
-            }
-            Ok(moved)
+            let warn = if !moved.is_empty() {
+                self.git_snapshot(
+                    &snap_paths,
+                    &format!("brain(decay): archived {} cold card(s)", moved.len()),
+                )
+            } else {
+                None
+            };
+            Ok((moved, warn))
         })?;
 
-        Ok(J::obj(vec![
+        let mut out = vec![
             ("dry_run", J::Bool(false)),
             ("days", J::Int(days)),
             ("count", J::Int(moved.len() as i64)),
@@ -1064,6 +1160,10 @@ impl BrainStore {
                         .collect(),
                 ),
             ),
-        ]))
+        ];
+        if let Some(w) = git_warn {
+            out.push(("warnings", J::Arr(vec![J::Str(w)])));
+        }
+        Ok(J::obj(out))
     }
 }
