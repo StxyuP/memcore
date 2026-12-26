@@ -2,115 +2,84 @@
 
 <img src="assets/hero.svg" alt="MemCore — A Personal Brain in plain Markdown" width="100%" />
 
+<h1>MemCore</h1>
+
+<p><strong>A Personal Brain for AI agents — plain Markdown + Git as source of truth, a disposable SQLite FTS5 trigram index, and a 3-tool MCP server in one 3.87 MB Rust binary.</strong></p>
+
+<p>
+  <img alt="Language" src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" />
+  <img alt="Version" src="https://img.shields.io/badge/version-4.2.0-22d3ee?style=flat-square" />
+  <img alt="Binary" src="https://img.shields.io/badge/release_binary-3.87_MB-6366f1?style=flat-square" />
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-3_tools-10b981?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-22%2F22_passing-22c55e?style=flat-square" />
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" />
+</p>
+
+<table>
+  <tr>
+    <td><a href="#why-memcore">Why MemCore</a></td>
+    <td><a href="#comparison">Comparison</a></td>
+    <td><a href="#features">Features</a></td>
+    <td><a href="#quick-start">Quick Start</a></td>
+    <td><a href="#mcp-surface">MCP &amp; CLI</a></td>
+    <td><a href="#architecture">Architecture</a></td>
+  </tr>
+</table>
+
 </div>
 
 <br/>
 
-> Most AI memory systems lock your knowledge inside opaque databases that grow louder, staler, and harder to trust over time.  
-> **MemCore flips the axis:** your knowledge lives as readable Markdown files you can open, edit, prune, and version-control yourself. Everything else is a disposable index.
+<a id="why-memcore"></a>
+## Why MemCore
 
----
+Most AI memory systems bury what your agent knows inside opaque databases that silently rot, bloat, and contradict themselves over time. When a rule changes, you cannot open the file and fix it. When a vector store drifts, you cannot `git diff` it.
 
-## Philosophy
+**MemCore flips the axis:**
 
-1. **Files outlive databases.** Open your Brain in Obsidian, VS Code, or any terminal. Rename a file, rewrite a rule, delete a stale note—your edits *are* the truth.
-2. **Indexes are disposable.** `.memcore/index.db` and hidden per-project tables of contents exist purely for speed. Delete them anytime; MemCore rebuilds them transparently on the next read.
-3. **Memory is selective, not archival.** A good brain refuses noise. MemCore rejects commit diaries and demands a clear trigger (`when_to_use`) before anything earns a permanent slot.
-4. **No runtime, no daemon.** One native binary reads the vault, syncs the index, and speaks MCP over stdio. No interpreter, no virtualenv, no resident process.
+- **Files outlive databases.** Every memory is a readable Markdown card with YAML frontmatter. Open it in Obsidian, VS Code, or any terminal. Edit, rename, or delete it — your edits *are* the truth.
+- **Indexes are genuinely disposable.** `.memcore/` holds only derived caches (`index.db` and compact TOCs). Delete `.memcore/` anytime and MemCore rebuilds it transparently, while forgotten-claim vetoes survive in Git-tracked `archive/tombstones.jsonl`.
+- **Memory is selective, not a diary.** A noisy brain poisons every turn. MemCore blocks commit/worklog spam, demands a trigger (`when_to_use`), flags near-duplicates on save, and archives superseded cards cleanly.
+- **Zero runtime, zero daemon.** One stripped native binary (`3.87 MB`, bundled SQLite with FTS5) runs the CLI, MCP stdio server, and SessionStart hook directly. No Python, no Node, no virtualenv, no background service.
 
----
+<a id="comparison"></a>
+## MemCore vs. Typical Agent Memory Systems
 
-## Architecture
+| Dimension | MemCore | Opaque Vector / DB Memory |
+|---|---|---|
+| **Source of truth** | Plain Markdown + Git (Obsidian-native) | Binary/cloud DB requiring custom UIs |
+| **Inspect & edit** | Open any `.md` file, `git diff`, revert | Query APIs or vendor dashboards |
+| **Multilingual (incl. Thai)** | SQLite FTS5 `trigram` + `bm25` (zero model RAM) | Embedding models (disk/RAM/API cost) |
+| **MCP context footprint** | **3 tools** (`brain_read`, `brain_save`, `brain_forget`) | Often 10–30 tool schemas injected every turn |
+| **Noise control** | Built-in admission gate, tombstones, `supersedes`, `similar_existing` | Append-only piles that contradict themselves |
+| **Code staleness** | SHA-256 `source_file` checks flag `[STALE]` on change/delete | No link to underlying source files |
+| **Destructive-prune safety** | `decay` refuses to run on empty recall telemetry unless `--force` | Silent wipe if stats reset |
+| **Runtime footprint** | Single `3.87 MB` Rust binary (zero daemon) | Python/Node server + vector DB process |
 
-```mermaid
-flowchart LR
-    You["You (Obsidian · IDE · Git)"] <-->|Edit directly| Vault["Brain Vault (.md + YAML)"]
-    Vault -.->|mtime+size diff, incremental| Index[".memcore/index.db (SQLite FTS5 Trigram)"]
-    Index -->|Compact TOC & Search| MCP["MemCore MCP (3 Tools)"]
-    MCP <-->|brain_read · brain_save · brain_forget| Agents["AI Agents (Antigravity · OpenCode · Codex · Hermes · Hark)"]
-    MCP -->|Atomic write + OS lock| Vault
-```
+<a id="features"></a>
+## Features People Actually Keep
 
-### Vault Layout
+- **Compact 3-Tool MCP Footprint** — Only `brain_read`, `brain_save`, and `brain_forget` hit your prompt budget. Read full cards by `slug`, load a compact scope TOC (with `lessons_count`), or search with `compact: true` to return trimmed ~180-character snippets instead of full bodies.
+- **Thai-Ready FTS5 Trigram Search** — Matches unspaced scripts like Thai out of the box with zero embedding weights. `bm25` explicitly weights `when_to_use` (`3.0`) above `title` (`1.5`), `content` (`1.0`), and `project` (`1.0`), with multi-term `AND` fallback for short queries under 3 characters.
+- **Admission Gate + Conflict Control** — Rejects worklog/commit summaries, requires a `when_to_use` trigger, warns when `source_file` does not exist, surfaces `similar_existing` cards before duplicates pile up, and accepts `supersedes` to archive replaced knowledge to `archive/superseded/` without adding a tombstone.
+- **Tracked Tombstones** — Forgotten claims write a hash to Git-tracked `archive/tombstones.jsonl` (not the gitignored cache), preventing agents from re-learning retired facts even after deleting `.memcore/` or cloning to a new machine.
+- **Code-Aware Staleness** — Cards bound to a `source_file` store a cached SHA-256 fingerprint (keyed by path, size, and mtime) and flag `[STALE]` the moment the source changes or disappears.
+- **Safe Lifecycle Maintenance** — `doctor` audits stale links, missing triggers, and zero-recall cards. `graduate` surfaces hot project cards ready for `core/` or reusable skills. `decay` archives cold zero-recall cards outside `core/` and refuses destructive runs when recall telemetry is absent unless `--force` is passed.
+- **Crash-Safe Writes & Scoped Git Snapshots** — OS advisory file locks (auto-released if a writer crashes) plus temp-file rename prevent corrupted cards or bricked lockfiles. When the vault is a Git repo, snapshots stage *only* the files MemCore touched instead of sweeping unrelated drafts.
+- **Zero-Python SessionStart Hooks** — `memcore brief --format agy` reads hook JSON from stdin and emits native `injectSteps` output with project card highlights and stale alerts straight from Rust.
 
-```text
-~/.memcore/brain/
-├── core/                  # Standing identity, machine specs, cross-project rules
-├── projects/
-│   ├── <project-a>/       # Scoped decisions, conventions, and domain constraints
-│   └── <project-b>/
-├── lessons/               # Cross-project gotchas and hard-won debugging insights
-├── archive/               # Retired/superseded cards + tracked tombstones.jsonl
-└── .memcore/              # Gitignored ephemeral cache (index.db, hidden TOCs)
-```
-
-### Source Layout
-
-```text
-src/
-├── frontmatter.rs   # Obsidian YAML card parser + renderer
-├── gate.rs          # Admission gate: worklog filter, when_to_use, tombstones, slug rules
-├── index.rs         # SQLite FTS5 trigram schema, full rebuild, incremental sync, search
-├── json.rs          # Python-json-compatible serializer (byte-stable CLI/MCP output)
-├── mcp.rs           # 3-tool stdio MCP server
-├── store.rs         # Vault store: atomic writes, OS file lock, git snapshot, read/save/forget/decay
-└── main.rs          # CLI (read · save · forget · rebuild · doctor · graduate · decay · mcp)
-tests/memcore.rs     # Behaviour suite + incremental-index, lock and git-snapshot tests
-```
-
----
-
-## What Makes MemCore Different
-
-| Capability | How It Works |
-|---|---|
-| **Obsidian-Native Auto-Sync** | Edit, rename, or delete any `.md` file directly in Obsidian—MemCore compares the vault signature and per-file `(mtime, size)` and re-parses only the cards that changed. |
-| **Multilingual Without Heavy Weights** | Uses SQLite FTS5 `trigram` tokenization so unspaced scripts like **Thai** match substrings accurately with zero ONNX/vector RAM overhead. |
-| **3-Tool MCP Footprint** | Exposes only `brain_read`, `brain_save`, and `brain_forget`—preserving context window budget instead of flooding every turn with dozens of schemas. |
-| **Built-In Admission Gate** | Automatically blocks worklogs/commit summaries, requires a `when_to_use` trigger, upserts by stable slug, and enforces tombstone vetoes on forgotten claims. |
-| **Code-Aware Staleness** | Cards bound to a `source_file` carry a SHA-256 fingerprint and flag `[STALE]` the moment the underlying file changes or disappears. |
-| **One Native Binary** | Rust + bundled SQLite (FTS5 compiled in). No Python runtime, no editable-install shims, no namespace shadowing; the binary is ABI-independent across Python versions and platforms. |
-| **Crash-Safe Writes** | OS-level advisory file lock (released automatically if a writer dies) + temp-file rename; a stale lock file can never brick the brain. |
-
----
-
-## Anatomy of a Card
-
-Every memory is a single, human-readable Markdown file with Obsidian-ready properties:
-
-```markdown
----
-slug: "heading-style"
-type: "preference"
-project: "acme-docs"
-when_to_use: "When writing section headings or executive summaries for acme-docs"
-source_file: ""
-source_sha256: ""
-updated_at: "2026-12-15"
-tags:
-  - acme-docs
-  - memcore
-  - preference
----
-
-Use crisp, direct headings without decorative jargon in parentheses.
-```
-
----
-
+<a id="quick-start"></a>
 ## Quick Start
 
-### Build & Install (needs Rust toolchain)
+### Build & Install
 
 ```powershell
-git clone https://github.com/StxyuP/memcore.git
-cd memcore
-cargo build --release          # -> target\release\memcore.exe
-cargo install --path .         # puts memcore.exe on PATH (~/.cargo/bin)
-cargo test --release           # behaviour + incremental-index + lock tests
+git clone https://github.com/StxyuP/memcore.git && cd memcore && cargo install --path . && cargo test --release
 ```
 
-### Wire into MCP (Hermes / Antigravity / OpenCode / Any Stdio Client)
+Requires only a Rust toolchain. `cargo install --path .` installs `memcore.exe` (or `memcore`) onto `~/.cargo/bin`.
+
+### Wire into Any MCP Client
 
 ```json
 {
@@ -121,23 +90,127 @@ cargo test --release           # behaviour + incremental-index + lock tests
 }
 ```
 
-### Everyday CLI
+### Wire as a Native Antigravity SessionStart Hook (No Python)
 
-```powershell
-memcore read --project acme-docs         # Load compact index for core + project
-memcore read --query "ภาษาไทย"           # Thai/English trigram search
-memcore doctor                           # Audit stale files, missing triggers, cold cards
-memcore decay --days 60 --dry-run        # Preview cold zero-recall cards ready to archive
-memcore graduate --min-recalls 20        # Find high-recall cards ready for core/skills
-memcore rebuild                          # Force full rebuild of the ephemeral cache
-memcore mcp                              # Run the 3-tool stdio MCP server
+```json
+{
+  "memcore-session-brief": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bin/memcore.exe brief --limit 5 --format agy",
+        "timeout": 10
+      }
+    ]
+  }
+}
 ```
 
-Environment overrides: `MEMCORE_BRAIN_DIR` (vault root), `MEMCORE_GIT` (git executable used for auto-snapshots).
+<a id="mcp-surface"></a>
+## MCP Surface & Everyday CLI
 
+### MCP Tools (3 Total)
+
+| Tool | Purpose | Key Options |
+|---|---|---|
+| `brain_read` | Index TOC, exact card lookup, or FTS5 search | `project?`, `query?`, `slug?`, `limit?`, `compact?` |
+| `brain_save` | Gate-checked upsert with duplicate hints | `project`, `slug`, `type`, `content`, `when_to_use`, `source_file?`, `supersedes?` |
+| `brain_forget` | Archive card and record tracked tombstone | `project`, `slug`, `reason` |
+
+### CLI Commands (9 Total)
+
+```powershell
+memcore read --project my-app                      # Load compact index (core + project + lessons_count)
+memcore read --query "ภาษาไทย" --compact           # Thai/English trigram search with trimmed snippets
+memcore save --project my-app --slug api-mode `
+  --type decision --when "When editing API client" `
+  --content "Use stdio JSON-RPC for local calls." `
+  --supersedes old-api-mode                        # Upsert + archive superseded card cleanly
+memcore forget --project my-app --slug old-note `
+  --reason "No longer valid"                       # Archive + record veto in archive/tombstones.jsonl
+memcore brief --project my-app --format agy        # Emit SessionStart injectSteps JSON directly
+memcore doctor                                     # Audit stale links, missing triggers, zero-recall cards
+memcore decay --days 60 --dry-run                  # Preview cold cards (live run guarded without telemetry)
+memcore graduate --min-recalls 20                  # List high-recall cards ready for core/ or skills
+memcore rebuild                                    # Force full rebuild of disposable .memcore/ index
+memcore mcp                                        # Run the 3-tool stdio MCP server
+```
+
+Environment overrides: `MEMCORE_BRAIN_DIR` (vault root), `MEMCORE_GIT` (git binary for snapshots), `MEMCORE_AGY_DISABLE=1` (suppress SessionStart brief).
+
+<a id="architecture"></a>
+## Architecture
+
+```mermaid
+flowchart LR
+    You["You (Obsidian · IDE · Git)"] <-->|Edit directly| Vault["Brain Vault (.md + YAML)"]
+    Vault -.->|mtime+size diff, incremental| Index[".memcore/index.db (Disposable FTS5)"]
+    Index -->|Compact TOC & Snippets| MCP["MemCore MCP (3 Tools)"]
+    MCP <-->|brain_read · brain_save · brain_forget| Agents["AI Agents"]
+    MCP -->|OS lock + atomic write| Vault
+    MCP -->|Tracked veto hashes| Tomb["archive/tombstones.jsonl"]
+```
+
+### Vault Layout
+
+```text
+~/.memcore/brain/
+├── core/                  # Standing identity, machine specs, cross-project rules
+├── projects/<name>/       # Scoped decisions, conventions, and domain constraints
+├── lessons/               # Cross-project gotchas and hard-won debugging insights
+├── archive/
+│   ├── tombstones.jsonl   # Git-tracked veto hashes (survive .memcore/ wipes)
+│   ├── superseded/        # Replaced cards archived via supersedes
+│   └── decayed/           # Cold zero-recall cards archived via decay
+└── .memcore/              # Gitignored disposable cache (index.db, hidden TOCs)
+```
+
+### Card Format
+
+```markdown
+---
+slug: "heading-style"
+type: "preference"
+project: "acme-docs"
+when_to_use: "When writing section headings or executive summaries for acme-docs"
+source_file: ""
+source_sha256: ""
+updated_at: "2026-12-26"
+tags:
+  - acme-docs
+  - memcore
+  - preference
 ---
 
+Use crisp, direct headings without decorative jargon in parentheses.
+```
+
+Supports standard YAML double-quoted strings, single-quoted escapes (`''`), inline/block tag lists, and folded/literal multiline blocks (`>`, `|`) edited in Obsidian.
+
+### Source Layout (`src/` — 8 files)
+
+```text
+src/
+├── frontmatter.rs   # YAML frontmatter parser + renderer (incl. block scalars & '' escapes)
+├── gate.rs          # Admission gate: worklog filter, when_to_use, tombstones, slug rules
+├── index.rs         # SQLite FTS5 trigram index, 5-column bm25, snippets, similarity search
+├── json.rs          # Deterministic insertion-ordered JSON serializer
+├── mcp.rs           # 3-tool stdio MCP server
+├── store.rs         # Vault store: OS lock, atomic writes, scoped git snapshot, brief/decay/supersede
+├── main.rs          # 9-command CLI
+└── lib.rs           # Library crate exports
+tests/memcore.rs     # 22 behavior, concurrency, migration, ranking, and MCP tests
+```
+
+### Verified Footprint
+
+- **Release binary:** `3.87 MB` (LTO, stripped, single native executable)
+- **CLI search cold-start:** `71.8 ms` (`memcore read --query <term> --compact --limit 3`, measured on a 51-card vault on Windows including process spawn)
+- **Tests:** `22/22` passing via `cargo test`
+
 <div align="center">
+
+<br/>
 
 *Keep the knowledge. Discard the machinery.*
 
