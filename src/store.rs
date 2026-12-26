@@ -356,6 +356,18 @@ fn move_overwrite(src: &Path, dest: &Path) -> Result<(), String> {
     }
 }
 
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in raw.trim().chars().enumerate() {
+        if i >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
@@ -823,6 +835,7 @@ impl BrainStore {
         ]))
     }
 
+    /// Audit stale source links, missing triggers, and zero-recall cards across the brain.
     pub fn doctor(&self) -> Result<J, String> {
         self.ensure_index()?;
         let rows = get_stats(&self.root)?;
@@ -857,6 +870,77 @@ impl BrainStore {
             ("stale", J::Arr(stale_list)),
             ("missing_when_to_use_count", J::Int(missing_wtu)),
             ("zero_recall_count", J::Int(zero_recall)),
+        ]))
+    }
+
+    /// Return a compact SessionStart brief scoped to one project plus stale-card alerts.
+    pub fn brief(&self, project: Option<&str>, limit: i64) -> Result<J, String> {
+        self.ensure_index()?;
+        let cap = limit.clamp(1, 20) as usize;
+        let proj = project
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| normalize_project(Some(p)))
+            .unwrap_or_default();
+        let rows = get_stats(&self.root)?;
+
+        let mut total_stale: i64 = 0;
+        let mut project_cards: i64 = 0;
+        let mut project_stale: Vec<J> = Vec::new();
+        let mut other_stale: Vec<J> = Vec::new();
+        let mut top_cards: Vec<J> = Vec::new();
+
+        for r in &rows {
+            let in_project = !proj.is_empty()
+                && (r.project == proj || r.scope == format!("projects/{}", proj));
+            if in_project {
+                project_cards += 1;
+                if top_cards.len() < cap {
+                    top_cards.push(J::obj(vec![
+                        ("slug", J::s(r.slug.clone())),
+                        ("type", J::s(r.ctype.clone())),
+                        ("title", J::s(truncate_chars(&r.title, 80))),
+                        ("when_to_use", J::s(truncate_chars(&r.when_to_use, 100))),
+                    ]));
+                }
+            }
+            if is_stale(&self.root, &r.source_file, &r.source_sha256) {
+                total_stale += 1;
+                let entry = J::obj(vec![
+                    ("rel_path", J::s(r.rel_path.clone())),
+                    ("slug", J::s(r.slug.clone())),
+                    ("project", J::s(r.project.clone())),
+                    ("source_file", J::s(r.source_file.clone())),
+                ]);
+                if in_project && project_stale.len() < cap {
+                    project_stale.push(entry);
+                } else if other_stale.len() < cap {
+                    other_stale.push(entry);
+                }
+            }
+        }
+
+        let stale_items = if !project_stale.is_empty() {
+            project_stale
+        } else {
+            other_stale
+        };
+        let stale_scope = if !proj.is_empty() && stale_items.iter().any(|item| {
+            matches!(item, J::Obj(fields) if fields.iter().any(|(k, v)| k == "project" && matches!(v, J::Str(s) if s == &proj)))
+        }) {
+            "project"
+        } else {
+            "global"
+        };
+
+        Ok(J::obj(vec![
+            ("project", J::s(proj)),
+            ("project_cards", J::Int(project_cards)),
+            ("total_active_cards", J::Int(rows.len() as i64)),
+            ("total_stale_count", J::Int(total_stale)),
+            ("stale_scope", J::s(stale_scope)),
+            ("stale", J::Arr(stale_items)),
+            ("top_cards", J::Arr(top_cards)),
         ]))
     }
 

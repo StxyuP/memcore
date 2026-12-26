@@ -457,6 +457,50 @@ fn frontmatter_render_parse_roundtrip_and_gate_helpers() {
     assert_eq!(ok.1, "some long enough content");
 }
 
+#[test]
+/// Verify brief() returns compact project-scoped counts and stale alerts.
+fn brief_is_compact_and_flags_stale_source() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("memcore-tests")
+        .join("brief");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("tracked.txt");
+    fs::write(&src, "v1\n").unwrap();
+
+    let st = BrainStore::new(Some(dir.join("brain")));
+    st.save(
+        "demo-proj",
+        "demo-decision",
+        "decision",
+        "Keep session brief under one kilobyte for fast startup.",
+        "When starting a session in demo-proj",
+        &src.to_string_lossy(),
+    )
+    .unwrap();
+    st.save(
+        "other-proj",
+        "other-fact",
+        "fact",
+        "Unrelated project card must not inflate demo-proj top_cards.",
+        "When working on other-proj",
+        "",
+    )
+    .unwrap();
+
+    fs::write(&src, "v2\n").unwrap();
+    let j = st.brief(Some("demo-proj"), 5).unwrap();
+    let rendered = memcore::json::py_pretty(&j);
+    assert!(rendered.len() < 1500, "brief too large: {}", rendered.len());
+    assert!(rendered.contains("\"project\": \"demo-proj\""), "{rendered}");
+    assert!(rendered.contains("\"project_cards\": 1"), "{rendered}");
+    assert!(rendered.contains("\"total_active_cards\": 2"), "{rendered}");
+    assert!(rendered.contains("\"total_stale_count\": 1"), "{rendered}");
+    assert!(rendered.contains("\"stale_scope\": \"project\""), "{rendered}");
+    assert!(rendered.contains("demo-decision"), "{rendered}");
+    assert!(!rendered.contains("other-fact"), "{rendered}");
+}
+
 fn root_tmp(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("memcore-tests")

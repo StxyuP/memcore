@@ -18,7 +18,7 @@ fn main() {
 }
 
 fn usage() -> &'static str {
-    "usage: memcore [-h] [--brain BRAIN]\n               {mcp,rebuild,doctor,graduate,decay,read,save,forget} ...\n\nMemCore Personal Brain CLI"
+    "usage: memcore [-h] [--brain BRAIN]\n               {mcp,rebuild,doctor,brief,graduate,decay,read,save,forget} ...\n\nMemCore Personal Brain CLI"
 }
 
 fn print_j(j: &J) {
@@ -148,6 +148,13 @@ fn run(args: &[String]) -> Result<i32, String> {
             print_j(&st.doctor()?);
             Ok(0)
         }
+        "brief" => {
+            let o = parse_opts(rest, &["project", "limit"], &[])?;
+            let limit = o.int("limit", 5)?;
+            let st = BrainStore::new(brain);
+            print_j(&st.brief(o.get("project"), limit)?);
+            Ok(0)
+        }
         "graduate" => {
             let o = parse_opts(rest, &["min-recalls"], &[])?;
             let min = o.int("min-recalls", 20)?;
@@ -193,7 +200,7 @@ fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         other => Err(format!(
-            "argument cmd: invalid choice: '{}' (choose from 'mcp', 'rebuild', 'doctor', 'graduate', 'decay', 'read', 'save', 'forget')",
+            "argument cmd: invalid choice: '{}' (choose from 'mcp', 'rebuild', 'doctor', 'brief', 'graduate', 'decay', 'read', 'save', 'forget')",
             other
         )),
     }
